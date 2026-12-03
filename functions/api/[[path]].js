@@ -93,12 +93,12 @@ async function getRecord(env, code) {
     .bind(code).first();
 }
 function normalizeStudentPhone(value) {
-  return String(value || '').replace(/[٠-٩۰-۹]/g, digit => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(digit) % 10)).replace(/\\D/g, '');
+  return String(value || '').replace(/[٠-٩۰-۹]/g, digit => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(digit) % 10)).replace(/\D/g, '');
 }
 function phoneMatchesStudent(row, value) {
   const stored = normalizeStudentPhone(JSON.parse(row.values_json || '{}').phone);
   const supplied = normalizeStudentPhone(value);
-  return /^07[78]\\d{8}$/.test(stored) && stored === supplied;
+  return /^07[78]\d{8}$/.test(stored) && stored === supplied;
 }
 function supabaseConfig(env) {
   let base = String(env.SUPABASE_URL || '');
