@@ -183,6 +183,8 @@
       document.getElementById('editBtn').textContent='رجوع للأدمن';
     } catch(e) {alert(e.message);location.href='/admin.html';}
   }
+  cloudForm.addEventListener('change',e=>{if(mode==='student-edit'&&savedAttachmentsAvailable&&e.target.matches('input[name="idType"]'))window.emisAttachmentsChanged=true;});
+  document.getElementById('attachmentsView').addEventListener('change',e=>{if(mode==='student-edit'&&savedAttachmentsAvailable&&e.target.matches('#studentDocType,#fatherStatus,#fatherDocType,#motherStatus,#motherDocType'))window.emisAttachmentsChanged=true;});
   cloudForm.addEventListener('reset',()=>{mode='new';appCode='';editPhone='';savedAttachmentsAvailable=false;window.emisSavedAttachmentsAvailable=false;window.emisAttachmentsChanged=false;window.emisNewAttachmentIds={};},true);
   addStudentEditBox();
   const adminEdit=new URLSearchParams(location.search).get('adminEdit');if(adminEdit)enterAdminEdit(adminEdit.toUpperCase());
