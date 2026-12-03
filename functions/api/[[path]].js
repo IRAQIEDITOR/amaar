@@ -92,68 +92,54 @@ async function getRecord(env, code) {
   return env.DB.prepare('SELECT code, values_json, labels_json, pdf_key, created_at, updated_at, edited_by, edit_count FROM applications WHERE code = ?')
     .bind(code).first();
 }
-async function deriveDriveKey(secret) {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${secret}|emis-drive-token-v1`));
-  return crypto.subtle.importKey('raw', digest, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+function supabaseConfig(env) {
+  const base = String(env.SUPABASE_URL || '').replace(/\\/+$/, '');
+  const key = env.SUPABASE_SERVICE_ROLE_KEY;
+  const bucket = String(env.SUPABASE_BUCKET || 'emis-student-pdfs').trim();
+  if (!base || !key) throw new Error('إعداد تخزين Supabase غير مكتمل. أضف SUPABASE_URL وSUPABASE_SERVICE_ROLE_KEY في أسرار Cloudflare.');
+  let parsed;
+  try { parsed = new URL(base); } catch { throw new Error('رابط مشروع Supabase غير صالح.'); }
+  if (parsed.protocol !== 'https:') throw new Error('يجب أن يستخدم رابط Supabase اتصال HTTPS.');
+  if (!bucket) throw new Error('اسم مخزن ملفات Supabase غير مضبوط.');
+  return { base, key, bucket };
 }
-async function encryptDriveToken(secret, token) {
-  const iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await deriveDriveKey(secret);
-  const cipher = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(token)));
-  const packed = new Uint8Array(iv.length + cipher.length);
-  packed.set(iv); packed.set(cipher, iv.length);
-  return base64url(packed);
+function supabaseObjectUrl(env, objectPath, authenticated = false) {
+  const { base, bucket } = supabaseConfig(env);
+  const safePath = String(objectPath || '').split('/').map(encodeURIComponent).join('/');
+  const prefix = authenticated ? 'authenticated/' : '';
+  return `${base}/storage/v1/object/${prefix}${encodeURIComponent(bucket)}/${safePath}`;
 }
-async function decryptDriveToken(secret, encoded) {
-  const packed = fromBase64url(encoded), iv = packed.slice(0, 12), cipher = packed.slice(12);
-  const key = await deriveDriveKey(secret);
-  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, cipher);
-  return new TextDecoder().decode(plain);
-}
-async function driveConfig(env) {
-  return env.DB.prepare('SELECT refresh_token_enc, folder_id FROM drive_config WHERE id = 1').first();
-}
-async function driveAccessToken(env) {
-  if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET || !env.SESSION_SECRET) throw new Error('إعداد ربط Google Drive غير مكتمل.');
-  const config = await driveConfig(env);
-  if (!config?.refresh_token_enc) throw new Error('اربط Google Drive من لوحة الأدمن أولاً.');
-  const refreshToken = await decryptDriveToken(env.SESSION_SECRET, config.refresh_token_enc);
-  const body = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, client_secret: env.GOOGLE_CLIENT_SECRET, refresh_token: refreshToken, grant_type: 'refresh_token' });
-  const response = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok || !result.access_token) throw new Error('تعذر تجديد اتصال Google Drive. أعد ربط الحساب من لوحة الأدمن.');
-  return result.access_token;
-}
-async function driveUpload(env, existingId, bytes, code) {
-  const config = await driveConfig(env);
-  if (!config?.folder_id) throw new Error('مجلد Google Drive غير مربوط.');
-  const accessToken = await driveAccessToken(env);
-  const endpoint = new URL(existingId ? `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingId)}` : 'https://www.googleapis.com/upload/drive/v3/files');
-  endpoint.searchParams.set('uploadType', 'resumable');
-  const metadata = existingId ? {} : { name: `EMIS-${code}.pdf`, mimeType: 'application/pdf', parents: [config.folder_id] };
-  const start = await fetch(endpoint, {
-    method: existingId ? 'PATCH' : 'POST',
-    headers: { authorization: `Bearer ${accessToken}`, 'content-type': 'application/json; charset=UTF-8', 'x-upload-content-type': 'application/pdf', 'x-upload-content-length': String(bytes.length) },
-    body: JSON.stringify(metadata)
+async function storageUpload(env, existingPath, bytes, code) {
+  const { key } = supabaseConfig(env);
+  const objectPath = existingPath || `applications/${code}.pdf`;
+  const response = await fetch(supabaseObjectUrl(env, objectPath), {
+    method: 'POST',
+    headers: {
+      authorization: `Bearer ${key}`,
+      apikey: key,
+      'content-type': 'application/pdf',
+      'cache-control': 'no-store',
+      'x-upsert': 'true'
+    },
+    body: bytes
   });
-  const uploadUrl = start.headers.get('location');
-  if (!start.ok || !uploadUrl) throw new Error('تعذر بدء رفع ملف الطالب إلى Google Drive.');
-  const finish = await fetch(uploadUrl, { method: 'PUT', headers: { 'content-type': 'application/pdf' }, body: bytes });
-  const result = await finish.json().catch(() => ({}));
-  if (!finish.ok || !result.id) throw new Error('تعذر حفظ ملف الطالب في Google Drive.');
-  return result.id;
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({}));
+    throw new Error(result.message || result.error || 'تعذر حفظ ملف PDF في تخزين Supabase.');
+  }
+  return objectPath;
 }
-async function driveDownload(env, fileId) {
-  if (!fileId) throw new Error('معرّف ملف PDF غير موجود.');
-  const token = await driveAccessToken(env);
-  const response = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`, { headers: { authorization: `Bearer ${token}` } });
-  if (!response.ok) throw new Error('تعذر تنزيل PDF من Google Drive.');
+async function storageDownload(env, objectPath) {
+  if (!objectPath) throw new Error('مسار ملف PDF غير موجود.');
+  const { key } = supabaseConfig(env);
+  const response = await fetch(supabaseObjectUrl(env, objectPath, true), {
+    headers: { authorization: `Bearer ${key}`, apikey: key, 'cache-control': 'no-store' }
+  });
+  if (!response.ok) {
+    if (response.status === 404) throw new Error('ملف PDF غير موجود في تخزين Supabase.');
+    throw new Error('تعذر تنزيل PDF من تخزين Supabase.');
+  }
   return new Uint8Array(await response.arrayBuffer());
-}
-async function driveDelete(env, fileId) {
-  if (!fileId) return;
-  const token = await driveAccessToken(env);
-  await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`, { method: 'DELETE', headers: { authorization: `Bearer ${token}` } });
 }
 function parseRecord(row) {
   return {
@@ -176,7 +162,7 @@ async function readForm(request, maxBytes) {
   return { payload, bytes: new Uint8Array(await file.arrayBuffer()) };
 }
 async function makeAdminPdf(env, fileId, firstPageBytes) {
-  const oldBytes = await driveDownload(env, fileId);
+  const oldBytes = await storageDownload(env, fileId);
   const oldPdf = await PDFDocument.load(oldBytes);
   const firstPdf = await PDFDocument.load(firstPageBytes);
   if (!firstPdf.getPageCount()) throw new Error('صفحة الاستمارة الجديدة غير صالحة.');
@@ -251,49 +237,9 @@ export async function onRequest(context) {
     if (sessionValid === null) return json({ error: 'خدمة التحقق من AuthGlass غير متاحة حالياً.' }, 503);
     if (!sessionValid) return json({ error: 'سجّل دخول الأدمن أولاً.' }, 401);
     if (request.method === 'GET' && action === 'me') return json({ ok: true });
-    if (request.method === 'GET' && action === 'drive-status') {
-      const config = await driveConfig(env).catch(() => null);
-      return json({ connected: Boolean(config?.refresh_token_enc && config?.folder_id) });
-    }
-    if (request.method === 'GET' && action === 'drive-connect') {
-      if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return json({ error: 'أضف GOOGLE_CLIENT_ID وGOOGLE_CLIENT_SECRET في أسرار Cloudflare أولاً.' }, 503);
-      const state = base64url(crypto.getRandomValues(new Uint8Array(32)));
-      const expiry = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-      await env.DB.prepare('DELETE FROM drive_oauth_states WHERE expires_at <= ?').bind(now()).run();
-      await env.DB.prepare('INSERT INTO drive_oauth_states(state_hash, expires_at) VALUES(?, ?)').bind(base64url(await sha256(state)), expiry).run();
-      const redirectUri = `${new URL(request.url).origin}/api/admin/drive-callback`;
-      const params = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: redirectUri, response_type: 'code', scope: 'https://www.googleapis.com/auth/drive.file', access_type: 'offline', prompt: 'consent', state });
-      return new Response(null, { status: 302, headers: { location: `https://accounts.google.com/o/oauth2/v2/auth?${params.toString()}`, 'cache-control': 'no-store' } });
-    }
-    if (request.method === 'GET' && action === 'drive-callback') {
-      const error = url.searchParams.get('error');
-      if (error) return Response.redirect(`${url.origin}/admin.html?drive_error=consent`, 303);
-      const code = url.searchParams.get('code'), state = url.searchParams.get('state');
-      if (!code || !state) return Response.redirect(`${url.origin}/admin.html?drive_error=state`, 303);
-      const stateHash = base64url(await sha256(state));
-      const stateRow = await env.DB.prepare('SELECT state_hash, expires_at FROM drive_oauth_states WHERE state_hash = ?').bind(stateHash).first();
-      await env.DB.prepare('DELETE FROM drive_oauth_states WHERE state_hash = ?').bind(stateHash).run();
-      if (!stateRow || stateRow.expires_at <= now()) return Response.redirect(`${url.origin}/admin.html?drive_error=state`, 303);
-      const redirectUri = `${url.origin}/api/admin/drive-callback`;
-      const tokenResponse = await fetch('https://oauth2.googleapis.com/token', {
-        method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ code, client_id: env.GOOGLE_CLIENT_ID || '', client_secret: env.GOOGLE_CLIENT_SECRET || '', redirect_uri: redirectUri, grant_type: 'authorization_code' })
-      });
-      const tokenResult = await tokenResponse.json().catch(() => ({}));
-      if (!tokenResponse.ok || !tokenResult.access_token) return Response.redirect(`${url.origin}/admin.html?drive_error=token`, 303);
-      const previousDrive = await driveConfig(env).catch(() => null);
-      const refreshToken = tokenResult.refresh_token || (previousDrive?.refresh_token_enc ? await decryptDriveToken(env.SESSION_SECRET, previousDrive.refresh_token_enc) : null);
-      if (!refreshToken) return Response.redirect(`${url.origin}/admin.html?drive_error=token`, 303);
-      const folderResponse = await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name', {
-        method: 'POST', headers: { authorization: `Bearer ${tokenResult.access_token}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ name: 'EMIS-Student-PDFs', mimeType: 'application/vnd.google-apps.folder' })
-      });
-      const folder = await folderResponse.json().catch(() => ({}));
-      if (!folderResponse.ok || !folder.id) return Response.redirect(`${url.origin}/admin.html?drive_error=folder`, 303);
-      const encrypted = await encryptDriveToken(env.SESSION_SECRET, refreshToken);
-      await env.DB.prepare('INSERT INTO drive_config(id, refresh_token_enc, folder_id, connected_at) VALUES(1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET refresh_token_enc = excluded.refresh_token_enc, folder_id = excluded.folder_id, connected_at = excluded.connected_at')
-        .bind(encrypted, folder.id, now()).run();
-      return Response.redirect(`${url.origin}/admin.html?drive=connected`, 303);
+    if (request.method === 'GET' && action === 'storage-status') {
+      const configured = Boolean(env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY);
+      return json({ configured, bucket: String(env.SUPABASE_BUCKET || 'emis-student-pdfs') });
     }
     if (action === 'students' && request.method === 'GET') {
       const q = (url.searchParams.get('q') || '').trim().toLowerCase();
@@ -312,7 +258,7 @@ export async function onRequest(context) {
       const row = await getRecord(env, code);
       if (!row) return json({ error: 'ملف PDF غير موجود.' }, 404);
       try {
-        const bytes = await driveDownload(env, row.pdf_key);
+        const bytes = await storageDownload(env, row.pdf_key);
         return new Response(bytes, { headers: { 'content-type': 'application/pdf', 'content-disposition': `attachment; filename="EMIS-${code}.pdf"`, 'cache-control': 'private, no-store' } });
       } catch (error) { return json({ error: error.message }, 502); }
     }
@@ -323,7 +269,7 @@ export async function onRequest(context) {
         const { payload, bytes } = await readForm(request, Number(env.MAX_PDF_BYTES || 25000000));
         const row = await getRecord(env, code);
         const pdf = await makeAdminPdf(env, row.pdf_key, bytes);
-        const fileId = await driveUpload(env, row.pdf_key, pdf, code);
+        const fileId = await storageUpload(env, row.pdf_key, pdf, code);
         const updated = now();
         await env.DB.prepare('UPDATE applications SET values_json = ?, labels_json = ?, pdf_key = ?, updated_at = ?, edited_by = ?, edit_count = edit_count + 1 WHERE code = ?')
           .bind(JSON.stringify(payload.values || {}), JSON.stringify(payload.labels || {}), fileId, updated, 'admin', code).run();
@@ -349,13 +295,13 @@ export async function onRequest(context) {
       const stamp = now();
       if (payload.mode === 'edit') {
         if (!existing) return json({ error: 'رمز الاستمارة غير صحيح.' }, 404);
-        const fileId = await driveUpload(env, existing.pdf_key, bytes, code);
+        const fileId = await storageUpload(env, existing.pdf_key, bytes, code);
         await env.DB.prepare('UPDATE applications SET values_json = ?, labels_json = ?, pdf_key = ?, updated_at = ?, edited_by = ?, edit_count = edit_count + 1 WHERE code = ?')
           .bind(JSON.stringify(payload.values || {}), JSON.stringify(payload.labels || {}), fileId, stamp, 'student', code).run();
         return json({ ok: true, code, updatedAt: stamp, editedBy: 'student' });
       }
       if (existing) return json({ error: 'رمز الاستمارة مستخدم. أعد المحاولة.' }, 409);
-      const fileId = await driveUpload(env, null, bytes, code);
+      const fileId = await storageUpload(env, null, bytes, code);
       await env.DB.prepare('INSERT INTO applications(code, values_json, labels_json, pdf_key, created_at, updated_at, edited_by, edit_count) VALUES (?, ?, ?, ?, ?, ?, NULL, 0)')
         .bind(code, JSON.stringify(payload.values || {}), JSON.stringify(payload.labels || {}), fileId, stamp, stamp).run();
       return json({ ok: true, code, createdAt: stamp });
