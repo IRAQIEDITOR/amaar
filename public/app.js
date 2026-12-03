@@ -159,7 +159,7 @@
     box.querySelector('#findEdit').onclick=async()=>{
       const code=box.querySelector('#editCode').value.replace(/[\\s-]/g,'').toUpperCase(),phoneRaw=box.querySelector('#editPhone').value.replace(/[٠-٩۰-۹]/g,d=>String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d)%10)),phone=phoneRaw.replace(/\\D/g,''),msg=box.querySelector('#editMessage');
       if(!/^[A-Z0-9]{7}$/.test(code)){msg.textContent='رمز الاستمارة يتكون من سبعة أحرف وأرقام.';msg.style.color='#a93630';return;}
-      if(!/^07[78]\\d{8}$/.test(phone)){msg.textContent='اكتب رقم الهاتف المسجل، ويبدأ بـ 077 أو 078.';msg.style.color='#a93630';return;}
+      if(!/^07[78]\d{8}$/.test(phone)){msg.textContent='اكتب رقم الهاتف المسجل، ويبدأ بـ 077 أو 078.';msg.style.color='#a93630';return;}
       msg.textContent='جارٍ البحث…';
       try{
         const r=await api(`student/${code}?phone=${encodeURIComponent(phone)}`),d=await r.json();if(!r.ok)throw Error(d.error||'رمز الاستمارة أو رقم الهاتف غير صحيح.');
