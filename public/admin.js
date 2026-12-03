@@ -15,6 +15,7 @@ async function showAttachmentPages(blob,student){
  pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
  const pdf=await pdfjsLib.getDocument({data:await blob.arrayBuffer()}).promise;
  if(!pdf.numPages)throw Error('ملف PDF لا يحتوي صفحات.');
+ const values=student.values||{},pageW=2480,pageH=3508,ppm=pageW/210,margin=10*ppm,gap=3*ppm,cardW=87*ppm,bottom=pageH-margin;
  const first=await pdf.getPage(1),firstViewport=first.getViewport({scale:2}),firstCanvas=document.createElement('canvas');
  firstCanvas.width=Math.ceil(firstViewport.width);firstCanvas.height=Math.ceil(firstViewport.height);
  await first.render({canvasContext:firstCanvas.getContext('2d'),viewport:firstViewport}).promise;
@@ -23,16 +24,49 @@ async function showAttachmentPages(blob,student){
  portrait.width=440;portrait.height=536;
  portrait.getContext('2d').drawImage(firstCanvas,45*scaleX,38*scaleY,110*scaleX,134*scaleY,0,0,portrait.width,portrait.height);
  $('detailPhoto').src=portrait.toDataURL('image/jpeg',.94);$('detailPhoto').hidden=false;$('detailPhotoEmpty').hidden=true;$('downloadStudentPhoto').hidden=false;
- if(pdf.numPages<2){box.innerHTML='<div class="attachment-empty">لا توجد صفحات مستمسكات محفوظة.</div>';return}
- for(let n=2;n<=pdf.numPages;n++){
-  if(current!==student)return;
-  const page=await pdf.getPage(n),viewport=page.getViewport({scale:2.4}),canvas=document.createElement('canvas');
+ const people=[{key:'student',title:'الطالب',type:values.idType==='national'?'national':values.idType==='other'?(values.studentDocType||'old'):'old',alive:true}];
+ if(values.fatherStatus!=='deceased')people.push({key:'father',title:'الأب',type:values.fatherDocType==='old'?'old':'national',alive:true});
+ if(values.motherStatus!=='deceased')people.push({key:'mother',title:'الأم',type:values.motherDocType==='old'?'old':'national',alive:true});
+ const pageCache=new Map();
+ async function getPageCanvas(pageNumber){
+  if(pageCache.has(pageNumber))return pageCache.get(pageNumber);
+  if(pageNumber>pdf.numPages)throw Error('بعض صور المستمسكات غير موجودة في ملف الطالب.');
+  const page=await pdf.getPage(pageNumber),viewport=page.getViewport({scale:2.4}),canvas=document.createElement('canvas');
   canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
   await page.render({canvasContext:canvas.getContext('2d'),viewport}).promise;
-  const figure=document.createElement('figure'),image=document.createElement('img'),caption=document.createElement('figcaption');
-  figure.className='attachment-page';image.src=canvas.toDataURL('image/jpeg',.92);image.alt='مستمسك '+(n-1);
-  caption.textContent='المستمسك '+(n-1);figure.append(image,caption);box.appendChild(figure);
+  pageCache.set(pageNumber,canvas);return canvas;
  }
+ async function addCardPreview(pageNumber,x,y,width,height,title,kind='identity'){
+  if(current!==student)return;
+  const pageCanvas=await getPageCanvas(pageNumber);
+  if(current!==student)return;
+  const sx=pageCanvas.width/pageW,sy=pageCanvas.height/pageH,crop=document.createElement('canvas');
+  crop.width=Math.max(1,Math.round(width*sx));crop.height=Math.max(1,Math.round(height*sy));
+  crop.getContext('2d').drawImage(pageCanvas,x*sx,y*sy,width*sx,height*sy,0,0,crop.width,crop.height);
+  const figure=document.createElement('figure'),image=document.createElement('img'),caption=document.createElement('figcaption');
+  figure.className='attachment-page';figure.dataset.kind=kind;image.src=crop.toDataURL('image/jpeg',.94);image.alt=title;
+  caption.textContent=title;figure.append(image,caption);box.appendChild(figure);
+ }
+ let pageNumber=2,y=margin;
+ for(const person of people){
+  const cardH=(person.type==='national'?56:100)*ppm;
+  if(y+cardH>bottom){pageNumber++;y=margin}
+  const left=(pageW-(cardW*2+gap))/2;
+  await addCardPreview(pageNumber,left+cardW+gap,y,cardW,cardH,`هوية ${person.title} - الوجه`);
+  await addCardPreview(pageNumber,left,y,cardW,cardH,`هوية ${person.title} - الظهر`);
+  y+=cardH+5*ppm;
+ }
+ let deathPage=pageNumber+1;
+ for(const [who,key] of [['الأب','fatherStatus'],['الأم','motherStatus']]){
+  if(values[key]==='deceased'){
+   if(current!==student)return;
+   const canvas=await getPageCanvas(deathPage++),figure=document.createElement('figure'),image=document.createElement('img'),caption=document.createElement('figcaption');
+   figure.className='attachment-page';figure.dataset.kind='certificate';image.src=canvas.toDataURL('image/jpeg',.94);image.alt=`شهادة وفاة ${who}`;
+   caption.textContent=`شهادة وفاة ${who}`;figure.append(image,caption);box.appendChild(figure);
+  }
+ }
+ pageCache.clear();
+ if(!box.children.length)box.innerHTML='<div class="attachment-empty">لا توجد مستمسكات محفوظة.</div>';
 }
 function download(blob,name){const a=document.createElement('a'),url=URL.createObjectURL(blob);a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}
 async function showDetails(s){current=s;$('detailTitle').textContent=nameOf(s);$('detailMeta').textContent=`رقم الاستمارة: ${s.code} • آخر تعديل: ${s.editCount?new Date(s.updatedAt).toLocaleString('ar-IQ'):'لا يوجد'} • بواسطة: ${s.editedBy==='admin'?'الأدمن':s.editedBy==='student'?'الطالب':'لم تعدّل'}`;const box=$('detailFields');box.replaceChildren();for(const [key,value] of Object.entries(s.values||{})){if(value===''||value===null||value===undefined||key.startsWith('idPhoto'))continue;const label=s.labels?.[key]||readable[key]||key;const div=document.createElement('div');div.className='field';div.innerHTML=`<b>${safe(label)}</b><span>${safe(Array.isArray(value)?value.join('، '):value)}</span>`;box.appendChild(div)}$('detailPhoto').hidden=true;$('detailPhotoEmpty').hidden=false;$('downloadStudentPhoto').hidden=true;$('details').classList.add('open');$('attachmentPages').innerHTML='<div class="attachment-empty">جارٍ تحميل المستمسكات…</div>';try{const blob=await getPdf(s.code);if(current===s)await showAttachmentPages(blob,s)}catch(e){if(current===s){$('attachmentPages').innerHTML=`<div class="attachment-empty">${safe(e.message)}</div>`;$('detailMeta').textContent+=' • '+e.message}}}
