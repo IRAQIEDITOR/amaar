@@ -5,7 +5,7 @@ const json = (data, status = 200, headers = {}) => new Response(JSON.stringify(d
   headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers }
 });
 const now = () => new Date().toISOString();
-const codePattern = /^[A-HJ-NP-Z2-9]{7}$/;
+const codePattern = /^[A-Z0-9]{7}$/;
 
 function base64url(bytes) {
   let s = '';
@@ -295,7 +295,8 @@ export async function onRequest(context) {
       const stamp = now();
       if (payload.mode === 'edit') {
         if (!existing) return json({ error: 'رمز الاستمارة غير صحيح.' }, 404);
-        const fileId = await storageUpload(env, existing.pdf_key, bytes, code);
+        const savedBytes = payload.keepAttachments === true ? await makeAdminPdf(env, existing.pdf_key, bytes) : bytes;
+        const fileId = await storageUpload(env, existing.pdf_key, savedBytes, code);
         await env.DB.prepare('UPDATE applications SET values_json = ?, labels_json = ?, pdf_key = ?, updated_at = ?, edited_by = ?, edit_count = edit_count + 1 WHERE code = ?')
           .bind(JSON.stringify(payload.values || {}), JSON.stringify(payload.labels || {}), fileId, stamp, 'student', code).run();
         return json({ ok: true, code, updatedAt: stamp, editedBy: 'student' });
