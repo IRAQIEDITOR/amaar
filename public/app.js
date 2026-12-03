@@ -2,6 +2,7 @@
   const cloudForm = document.getElementById('emisForm');
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
   let mode = 'new', appCode = '', busy = false, savedAttachmentsAvailable = false;
+  window.emisSavedAttachmentsAvailable=false;
   const api = (path, options={}) => fetch(`/api/${path}`, { credentials:'same-origin', ...options });
   const labels = {firstName:'اسم الطالب',fatherName:'اسم الأب',paternalGrandfather:'اسم والد الأب',paternalGreatGrandfather:'اسم جد الأب',surname:'اللقب',motherName:'اسم الأم',maternalGrandfather:'اسم والد الأم',maternalGreatGrandfather:'اسم جد الأم',year:'سنة التولد',month:'شهر التولد',day:'يوم التولد',idType:'نوع الهوية',idNumber:'رقم البطاقة / الهوية',idIssuer:'جهة الإصدار',idRegister:'السجل',idPage:'الصحيفة',idOtherType:'نوع الوثيقة الأخرى',idCivilNumber:'رقم هوية الأحوال',nationality:'الجنسية',birthCountry:'دولة التولد',birthPlace:'مسقط الرأس',motherTongue:'لغة الأم',marital:'الحالة الاجتماعية',blood:'فئة الدم',religion:'الديانة',phone:'رقم الهاتف',studyLanguage:'لغة الدراسة',special:'الاحتياجات الخاصة',specialOther:'تفاصيل الاحتياج',living:'المستوى المعيشي',welfare:'الرعاية الاجتماعية',grade:'الصف الدراسي',section:'الشعبة',governorate:'المحافظة',city:'المدينة / القرية',district:'الحي',mahalla:'المحلة',alley:'الزقاق',landmark:'أقرب نقطة دالة',studentDocType:'نوع مستمسك الطالب',fatherStatus:'حالة الأب',fatherDocType:'نوع مستمسك الأب',motherStatus:'حالة الأم',motherDocType:'نوع مستمسك الأم'};
   const randomCode = () => { const b=new Uint8Array(7); crypto.getRandomValues(b); return Array.from(b,x=>alphabet[x&31]).join(''); };
@@ -107,7 +108,7 @@
       const code=box.querySelector('#editCode').value.trim().toUpperCase(),msg=box.querySelector('#editMessage');
       if(!/^[A-Z0-9]{7}$/.test(code)){msg.textContent='الرمز يتكون من سبعة أحرف وأرقام.';msg.style.color='#a93630';return;}
       msg.textContent='جارٍ البحث…';
-      try{const r=await api(`student/${code}`),d=await r.json();if(!r.ok)throw Error(d.error||'رمز الاستمارة غير صحيح');appCode=code;mode='student-edit';fill(d.values);savedAttachmentsAvailable=true;document.getElementById('savedAttachmentsNote').hidden=false;msg.textContent='عُثر على الاستمارة. المستمسكات السابقة محفوظة، وتقدر تتركها كما هي أو ترفع صورًا جديدة لاستبدالها.';msg.style.color='#0b655d';}
+      try{const r=await api(`student/${code}`),d=await r.json();if(!r.ok)throw Error(d.error||'رمز الاستمارة غير صحيح');appCode=code;mode='student-edit';fill(d.values);savedAttachmentsAvailable=true;window.emisSavedAttachmentsAvailable=true;document.getElementById('savedAttachmentsNote').hidden=false;msg.textContent='عُثر على الاستمارة. المستمسكات السابقة محفوظة، وتقدر تتركها كما هي أو ترفع صورًا جديدة لاستبدالها.';msg.style.color='#0b655d';}
       catch(e){msg.textContent=e.message;msg.style.color='#a93630';}
     };
   }
