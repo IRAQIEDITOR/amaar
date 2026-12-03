@@ -100,6 +100,46 @@ function phoneMatchesStudent(row, value) {
   const supplied = normalizeStudentPhone(value);
   return /^07[78]\d{8}$/.test(stored) && stored === supplied;
 }
+function asciiDigits(value) {
+  return String(value ?? '').replace(/[٠-٩۰-۹]/g, digit => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(digit) % 10));
+}
+function normalizeStudentValues(input) {
+  const values = { ...(input || {}) };
+  values.idNumber = asciiDigits(values.idNumber).replace(/\D/g, '');
+  values.phone = normalizeStudentPhone(values.phone);
+  if (!values.idNumber) return { error: 'رقم الهوية مطلوب.' };
+  if (values.idType === 'national' && !/^\d{12}$/.test(asciiDigits(input?.idNumber))) {
+    return { error: 'رقم البطاقة الوطنية يجب أن يتكون من 12 رقمًا بالضبط.' };
+  }
+  if (!/^07[78]\d{8}$/.test(values.phone)) return { error: 'رقم الهاتف يجب أن يكون 11 رقمًا ويبدأ بـ 077 أو 078.' };
+  return { values };
+}
+async function findIdentifierConflict(env, values, exceptCode = '') {
+  const idNumber = normalizeStudentPhone(values.idNumber);
+  const phone = normalizeStudentPhone(values.phone);
+  const { results = [] } = await env.DB.prepare('SELECT code, values_json FROM applications WHERE code <> ?').bind(exceptCode).all();
+  for (const row of results) {
+    const saved = JSON.parse(row.values_json || '{}');
+    if (idNumber && normalizeStudentPhone(saved.idNumber) === idNumber) return 'رقم الهوية مسجل مسبقًا لطالب آخر.';
+    if (phone && normalizeStudentPhone(saved.phone) === phone) return 'رقم الهاتف مسجل مسبقًا. أدخل رقمًا آخر.';
+  }
+  return '';
+}
+async function submissionBucket(visitorId) {
+  if (!/^[a-f0-9]{48}$/i.test(String(visitorId || ''))) return '';
+  return 'submission:' + base64url(await sha256(String(visitorId).toLowerCase())).slice(0, 28);
+}
+async function submissionWaitSeconds(env, bucket) {
+  if (!bucket) return 0;
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  const row = await env.DB.prepare('SELECT MAX(window_start) AS last_submission FROM rate_limits WHERE bucket = ? AND window_start > ?')
+    .bind(bucket, nowSeconds - 900).first();
+  return Math.max(0, Number(row?.last_submission || 0) + 900 - nowSeconds);
+}
+function cooldownMessage(seconds) {
+  const minutes = Math.floor(seconds / 60), remaining = seconds % 60;
+  return `قدمت استمارة قبل قليل. انتظر ${minutes} دقيقة و${remaining} ثانية قبل إرسال استمارة جديدة.`;
+}
 function supabaseConfig(env) {
   let base = String(env.SUPABASE_URL || '');
   while (base.endsWith('/')) base = base.slice(0, -1);
@@ -149,6 +189,18 @@ async function storageDownload(env, objectPath) {
   }
   return new Uint8Array(await response.arrayBuffer());
 }
+async function storageDelete(env, objectPath) {
+  if (!objectPath) return;
+  const { key } = supabaseConfig(env);
+  const response = await fetch(supabaseObjectUrl(env, objectPath), {
+    method: 'DELETE',
+    headers: { apikey: key, authorization: `Bearer ${key}`, 'cache-control': 'no-store' }
+  });
+  if (!response.ok && response.status !== 404) {
+    const result = await response.json().catch(() => ({}));
+    throw new Error(result.message || result.error || 'تعذر حذف ملف الطالب من Supabase.');
+  }
+}
 function parseRecord(row) {
   return {
     code: row.code,
@@ -193,7 +245,7 @@ export async function onRequest(context) {
   const action = parts[1] || '';
   const code = (parts[2] || '').toUpperCase();
 
-  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: { 'access-control-allow-methods': 'GET,POST,OPTIONS', 'access-control-allow-headers': 'content-type' } });
+  if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: { 'access-control-allow-methods': 'GET,POST,DELETE,OPTIONS', 'access-control-allow-headers': 'content-type' } });
 
   if (area === 'admin' && action === 'login' && request.method === 'POST') {
     if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
@@ -249,6 +301,16 @@ export async function onRequest(context) {
       const configured = Boolean(env.SUPABASE_URL && env.SUPABASE_SECRET_KEY);
       return json({ configured, bucket: String(env.SUPABASE_BUCKET || 'emis-student-pdfs') });
     }
+    if (action === 'delete' && request.method === 'DELETE' && codePattern.test(code)) {
+      if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
+      const row = await getRecord(env, code);
+      if (!row) return json({ error: 'لم نعثر على استمارة الطالب.' }, 404);
+      try {
+        await storageDelete(env, row.pdf_key);
+        await env.DB.prepare('DELETE FROM applications WHERE code = ?').bind(code).run();
+        return json({ ok: true, code });
+      } catch (error) { return json({ error: error.message || 'تعذر حذف استمارة الطالب.' }, 502); }
+    }
     if (action === 'students' && request.method === 'GET') {
       const q = (url.searchParams.get('q') || '').trim().toLowerCase();
       const { results = [] } = await env.DB.prepare('SELECT code, values_json, labels_json, created_at, updated_at, edited_by, edit_count FROM applications ORDER BY created_at DESC LIMIT 5000').all();
@@ -275,6 +337,11 @@ export async function onRequest(context) {
       try {
         if (!await getRecord(env, code)) return json({ error: 'لم نعثر على الاستمارة.' }, 404);
         const { payload, bytes } = await readForm(request, Number(env.MAX_PDF_BYTES || 25000000));
+        const normalized = normalizeStudentValues(payload.values);
+        if (normalized.error) return json({ error: normalized.error }, 400);
+        payload.values = normalized.values;
+        const conflict = await findIdentifierConflict(env, payload.values, code);
+        if (conflict) return json({ error: conflict }, 409);
         const row = await getRecord(env, code);
         const pdf = await makeAdminPdf(env, row.pdf_key, bytes);
         const fileId = await storageUpload(env, row.pdf_key, pdf, code);
@@ -312,8 +379,13 @@ export async function onRequest(context) {
       if (!codePattern.test(code)) return json({ error: 'رمز الاستمارة غير صالح.' }, 400);
       const existing = await getRecord(env, code);
       const stamp = now();
+      const normalized = normalizeStudentValues(payload.values);
+      if (normalized.error) return json({ error: normalized.error }, 400);
+      payload.values = normalized.values;
       if (payload.mode === 'edit') {
         if (!existing || !phoneMatchesStudent(existing, payload.authPhone)) return json({ error: 'رمز الاستمارة أو رقم الهاتف غير صحيح.' }, 404);
+        const conflict = await findIdentifierConflict(env, payload.values, code);
+        if (conflict) return json({ error: conflict }, 409);
         const savedBytes = payload.keepAttachments === true ? await makeAdminPdf(env, existing.pdf_key, bytes) : bytes;
         const fileId = await storageUpload(env, existing.pdf_key, savedBytes, code);
         await env.DB.prepare('UPDATE applications SET values_json = ?, labels_json = ?, pdf_key = ?, updated_at = ?, edited_by = ?, edit_count = edit_count + 1 WHERE code = ?')
@@ -321,9 +393,34 @@ export async function onRequest(context) {
         return json({ ok: true, code, updatedAt: stamp, editedBy: 'student' });
       }
       if (existing) return json({ error: 'رمز الاستمارة مستخدم. أعد المحاولة.' }, 409);
+      const conflict = await findIdentifierConflict(env, payload.values, '');
+      if (conflict) return json({ error: conflict }, 409);
+      const visitorBucket = await submissionBucket(payload.visitorId);
+      if (!visitorBucket) return json({ error: 'تعذر التحقق من جلسة الإرسال. حدّث الصفحة ثم أعد المحاولة.' }, 400);
+      const waiting = await submissionWaitSeconds(env, visitorBucket);
+      if (waiting) return json({ error: cooldownMessage(waiting), waitSeconds: waiting }, 429);
       const fileId = await storageUpload(env, null, bytes, code);
-      await env.DB.prepare('INSERT INTO applications(code, values_json, labels_json, pdf_key, created_at, updated_at, edited_by, edit_count) VALUES (?, ?, ?, ?, ?, ?, NULL, 0)')
-        .bind(code, JSON.stringify(payload.values || {}), JSON.stringify(payload.labels || {}), fileId, stamp, stamp).run();
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const results = await env.DB.batch([
+        env.DB.prepare(`INSERT INTO applications(code, values_json, labels_json, pdf_key, created_at, updated_at, edited_by, edit_count)
+          SELECT ?, ?, ?, ?, ?, ?, NULL, 0
+          WHERE NOT EXISTS (SELECT 1 FROM rate_limits WHERE bucket = ? AND window_start > ?)
+            AND NOT EXISTS (SELECT 1 FROM applications WHERE code = ?)
+            AND NOT EXISTS (SELECT 1 FROM applications WHERE json_extract(values_json, '$.idNumber') = ?)
+            AND NOT EXISTS (SELECT 1 FROM applications WHERE json_extract(values_json, '$.phone') = ?)`)
+          .bind(code, JSON.stringify(payload.values), JSON.stringify(payload.labels || {}), fileId, stamp, stamp,
+            visitorBucket, nowSeconds - 900, code, payload.values.idNumber, payload.values.phone),
+        env.DB.prepare('INSERT OR REPLACE INTO rate_limits(bucket, window_start, hits) SELECT ?, ?, 1 WHERE changes() > 0')
+          .bind(visitorBucket, nowSeconds)
+      ]);
+      if (Number(results?.[0]?.meta?.changes || 0) !== 1) {
+        await storageDelete(env, fileId).catch(() => {});
+        const waitAgain = await submissionWaitSeconds(env, visitorBucket);
+        if (waitAgain) return json({ error: cooldownMessage(waitAgain), waitSeconds: waitAgain }, 429);
+        const latestConflict = await findIdentifierConflict(env, payload.values, '');
+        if (latestConflict) return json({ error: latestConflict }, 409);
+        return json({ error: 'رمز الاستمارة مستخدم. حدّث الصفحة وأعد المحاولة.' }, 409);
+      }
       return json({ ok: true, code, createdAt: stamp });
     } catch (error) { return json({ error: error.message || 'تعذر حفظ الاستمارة.' }, 400); }
   }
