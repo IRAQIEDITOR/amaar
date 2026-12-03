@@ -1,7 +1,7 @@
 (() => {
   const cloudForm = document.getElementById('emisForm');
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let mode = 'new', appCode = '', busy = false;
+  let mode = 'new', appCode = '', busy = false, savedAttachmentsAvailable = false;
   const api = (path, options={}) => fetch(`/api/${path}`, { credentials:'same-origin', ...options });
   const labels = {firstName:'اسم الطالب',fatherName:'اسم الأب',paternalGrandfather:'اسم والد الأب',paternalGreatGrandfather:'اسم جد الأب',surname:'اللقب',motherName:'اسم الأم',maternalGrandfather:'اسم والد الأم',maternalGreatGrandfather:'اسم جد الأم',year:'سنة التولد',month:'شهر التولد',day:'يوم التولد',idType:'نوع الهوية',idNumber:'رقم البطاقة / الهوية',idIssuer:'جهة الإصدار',idRegister:'السجل',idPage:'الصحيفة',idOtherType:'نوع الوثيقة الأخرى',idCivilNumber:'رقم هوية الأحوال',nationality:'الجنسية',birthCountry:'دولة التولد',birthPlace:'مسقط الرأس',motherTongue:'لغة الأم',marital:'الحالة الاجتماعية',blood:'فئة الدم',religion:'الديانة',phone:'رقم الهاتف',studyLanguage:'لغة الدراسة',special:'الاحتياجات الخاصة',specialOther:'تفاصيل الاحتياج',living:'المستوى المعيشي',welfare:'الرعاية الاجتماعية',grade:'الصف الدراسي',section:'الشعبة',governorate:'المحافظة',city:'المدينة / القرية',district:'الحي',mahalla:'المحلة',alley:'الزقاق',landmark:'أقرب نقطة دالة',studentDocType:'نوع مستمسك الطالب',fatherStatus:'حالة الأب',fatherDocType:'نوع مستمسك الأب',motherStatus:'حالة الأم',motherDocType:'نوع مستمسك الأم'};
   const randomCode = () => { const b=new Uint8Array(7); crypto.getRandomValues(b); return Array.from(b,x=>alphabet[x&31]).join(''); };
@@ -21,12 +21,22 @@
     return {values,labels:fieldLabels};
   }
   function fill(values={}) {
-    for(const el of cloudForm.querySelectorAll('input[name="idType"]')) if(el.value===values.idType){el.checked=true;el.dispatchEvent(new Event('change',{bubbles:true}));}
+    const normalized={...values};
+    const rawType=String(normalized.idType??normalized.identityType??'').trim().toLowerCase();
+    normalized.idType=rawType.includes('national')||rawType.includes('بطاقة')?'national':rawType.includes('civil')||rawType.includes('احوال')||rawType.includes('أحوال')||rawType.includes('جنسية')?'civil':rawType.includes('other')||rawType.includes('أخرى')?'other':rawType;
+    const alias=(...keys)=>{for(const key of keys){const value=normalized[key];if(value!==undefined&&value!==null&&String(value)!=='')return value}return ''};
+    normalized.idNumber=alias('idNumber','nationalCardNumber','nationalIdNumber','cardNumber','identityNumber','civilNumber','idCivilNumber');
+    normalized.idCivilNumber=alias('idCivilNumber','civilIdNumber','civilNumber');
+    normalized.idRegister=alias('idRegister','registerNumber','recordNumber');
+    normalized.idPage=alias('idPage','pageNumber','sheetNumber');
+    normalized.idIssuer=alias('idIssuer','issuingAuthority','issueAuthority');
+    normalized.idOtherType=alias('idOtherType','otherDocumentType','documentTypeOther');
+    for(const el of cloudForm.querySelectorAll('input[name="idType"]')) if(el.value===normalized.idType){el.checked=true;el.dispatchEvent(new Event('change',{bubbles:true}));}
     const controls=[...cloudForm.querySelectorAll('input,select,textarea'),...document.querySelectorAll('#attachmentsView select')];
     for(const el of controls) {
       if(['file','submit','reset','button'].includes(el.type)||el.name==='idType')continue;
-      const key=(el.type==='radio'||el.type==='checkbox')?(el.name||el.id):(el.id||el.name);if(!(key in values))continue;
-      const v=values[key];
+      const key=(el.type==='radio'||el.type==='checkbox')?(el.name||el.id):(el.id||el.name);if(!(key in normalized))continue;
+      const v=normalized[key];
       if(el.type==='radio')el.checked=String(v)===el.value;
       else if(el.type==='checkbox')el.checked=Array.isArray(v)?v.includes(el.value):Boolean(v);
       else el.value=Array.isArray(v)?v.join('، '):String(v??'');
@@ -73,7 +83,7 @@
   async function saveStudent() {
     if(busy)return;busy=true;const button=document.getElementById('cloudSaveButton');if(button)button.disabled=true;
     try {
-      const pdf=await renderPdf(false),data=await postPdf('student/save',{code:appCode,mode:mode==='student-edit'?'edit':'create',...serialize()},pdf);
+      const keepAttachments=mode==='student-edit'&&savedAttachmentsAvailable&&!Object.values(attachmentData).some(Boolean);const pdf=await renderPdf(keepAttachments),data=await postPdf('student/save',{code:appCode,mode:mode==='student-edit'?'edit':'create',keepAttachments,...serialize()},pdf);
       mode='student-edit';appCode=data.code;document.getElementById('serialNumber').textContent=appCode;
       status(`تم الحفظ. رمز الاستمارة ${appCode}؛ احتفظ به إذا احتجت التعديل لاحقاً.`);saveButton('حفظ التعديلات',saveStudent);
     } catch(e) {status(`${e.message} اضغط إعادة المحاولة لحفظها.`,true);saveButton('إعادة المحاولة',saveStudent);}
@@ -95,9 +105,9 @@
     box.querySelector('#showEditSearch').onclick=()=>{box.querySelector('#editSearchBox').hidden=false;box.querySelector('#editCode').focus();};
     box.querySelector('#findEdit').onclick=async()=>{
       const code=box.querySelector('#editCode').value.trim().toUpperCase(),msg=box.querySelector('#editMessage');
-      if(!/^[A-HJ-NP-Z2-9]{7}$/.test(code)){msg.textContent='الرمز يتكون من سبعة أحرف وأرقام.';msg.style.color='#a93630';return;}
+      if(!/^[A-Z0-9]{7}$/.test(code)){msg.textContent='الرمز يتكون من سبعة أحرف وأرقام.';msg.style.color='#a93630';return;}
       msg.textContent='جارٍ البحث…';
-      try{const r=await api(`student/${code}`),d=await r.json();if(!r.ok)throw Error(d.error||'رمز الاستمارة غير صحيح');appCode=code;mode='student-edit';fill(d.values);msg.textContent='عُثر على الاستمارة. بعد تعديل البيانات، أعد رفع صورة الطالب والمستمسكات لإصدار PDF محدّث.';msg.style.color='#0b655d';}
+      try{const r=await api(`student/${code}`),d=await r.json();if(!r.ok)throw Error(d.error||'رمز الاستمارة غير صحيح');appCode=code;mode='student-edit';fill(d.values);savedAttachmentsAvailable=true;document.getElementById('savedAttachmentsNote').hidden=false;msg.textContent='عُثر على الاستمارة. المستمسكات السابقة محفوظة، وتقدر تتركها كما هي أو ترفع صورًا جديدة لاستبدالها.';msg.style.color='#0b655d';}
       catch(e){msg.textContent=e.message;msg.style.color='#a93630';}
     };
   }
