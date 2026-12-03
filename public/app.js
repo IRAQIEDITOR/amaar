@@ -120,7 +120,7 @@
       const code=box.querySelector('#editCode').value.replace(/[\s-]/g,'').toUpperCase(),msg=box.querySelector('#editMessage');
       if(!/^[A-Z0-9]{7}$/.test(code)){msg.textContent='الرمز يتكون من سبعة أحرف وأرقام.';msg.style.color='#a93630';return;}
       msg.textContent='جارٍ البحث…';
-      try{const r=await api(`student/${code}`),d=await r.json();if(!r.ok)throw Error(d.error||'رمز الاستمارة غير صحيح');appCode=code;mode='student-edit';fill(d.values);savedAttachmentsAvailable=true;window.emisSavedAttachmentsAvailable=true;document.getElementById('savedAttachmentsNote').hidden=false;msg.textContent='عُثر على الاستمارة. المستمسكات السابقة محفوظة، وتقدر تتركها كما هي أو ترفع صورًا جديدة لاستبدالها.';msg.style.color='#0b655d';}
+      try{const r=await api(`student/${code}`),d=await r.json();if(!r.ok)throw Error(d.error||'رمز الاستمارة غير صحيح');appCode=code;mode='student-edit';fill(d.values);savedAttachmentsAvailable=true;window.emisSavedAttachmentsAvailable=true;document.getElementById('savedAttachmentsNote').hidden=false;msg.textContent='عُثر على الاستمارة وظهرت بياناتها. المستمسكات السابقة تبقى محفوظة عند تعديل البيانات، لكن صورها لا تظهر هنا حالياً.';msg.style.color='#0b655d';}
       catch(e){msg.textContent=e.message;msg.style.color='#a93630';}
     };
   }
