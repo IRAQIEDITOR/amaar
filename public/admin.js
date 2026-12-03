@@ -11,19 +11,31 @@ function render(){ $('count').textContent=`${students.length} طالب`;const bo
 async function getPdf(code){const r=await api(`admin/pdf/${encodeURIComponent(code)}`);if(!r.ok){const d=await r.json().catch(()=>({}));throw Error(d.error||'تعذر تنزيل PDF')}return await r.blob()}
 async function showAttachmentPages(blob,student){
  const box=$('attachmentPages');box.replaceChildren();
- if(!window.pdfjsLib){box.textContent='تعذر تحميل عارض الاستمارة.';return}
+ if(!window.pdfjsLib)throw Error('تعذر تحميل عارض PDF. حدّث الصفحة ثم أعد المحاولة.');
  pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
  const pdf=await pdfjsLib.getDocument({data:await blob.arrayBuffer()}).promise;
- for(let n=1;n<=pdf.numPages;n++){
+ if(!pdf.numPages)throw Error('ملف PDF لا يحتوي صفحات.');
+ const first=await pdf.getPage(1),firstViewport=first.getViewport({scale:2}),firstCanvas=document.createElement('canvas');
+ firstCanvas.width=Math.ceil(firstViewport.width);firstCanvas.height=Math.ceil(firstViewport.height);
+ await first.render({canvasContext:firstCanvas.getContext('2d'),viewport:firstViewport}).promise;
+ if(current!==student)return;
+ const scaleX=firstCanvas.width/794,scaleY=firstCanvas.height/1123,portrait=document.createElement('canvas');
+ portrait.width=440;portrait.height=536;
+ portrait.getContext('2d').drawImage(firstCanvas,45*scaleX,38*scaleY,110*scaleX,134*scaleY,0,0,portrait.width,portrait.height);
+ $('detailPhoto').src=portrait.toDataURL('image/jpeg',.94);$('detailPhoto').hidden=false;$('detailPhotoEmpty').hidden=true;
+ if(pdf.numPages<2){box.innerHTML='<div class="attachment-empty">لا توجد صفحات مستمسكات محفوظة.</div>';return}
+ for(let n=2;n<=pdf.numPages;n++){
   if(current!==student)return;
-  const page=await pdf.getPage(n),viewport=page.getViewport({scale:1.2}),wrap=document.createElement('article'),title=document.createElement('h4'),canvas=document.createElement('canvas');
-  wrap.className='attachment-page';title.textContent=n===1?'الاستمارة مع صورة الطالب':'صفحة مستمسكات '+(n-1);canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);wrap.append(title,canvas);box.appendChild(wrap);
+  const page=await pdf.getPage(n),viewport=page.getViewport({scale:1.6}),canvas=document.createElement('canvas');
+  canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
   await page.render({canvasContext:canvas.getContext('2d'),viewport}).promise;
+  const figure=document.createElement('figure'),image=document.createElement('img'),caption=document.createElement('figcaption');
+  figure.className='attachment-page';image.src=canvas.toDataURL('image/jpeg',.92);image.alt='مستمسك '+(n-1);
+  caption.textContent='المستمسك '+(n-1);figure.append(image,caption);box.appendChild(figure);
  }
- if(pdf.numPages<2&&current===student){const note=document.createElement('p');note.className='small';note.textContent='لا توجد صفحات مستمسكات محفوظة.';box.appendChild(note)}
 }
 function download(blob,name){const a=document.createElement('a'),url=URL.createObjectURL(blob);a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}
-async function showDetails(s){current=s;$('detailTitle').textContent=nameOf(s);$('detailMeta').textContent=`رمز الاستمارة: ${s.code} • آخر تعديل: ${s.editCount?new Date(s.updatedAt).toLocaleString('ar-IQ'):'لا يوجد'} • بواسطة: ${s.editedBy==='admin'?'الأدمن':s.editedBy==='student'?'الطالب':'لم تعدّل'}`;const box=$('detailFields');box.replaceChildren();for(const [key,value] of Object.entries(s.values||{})){if(value===''||value===null||value===undefined||key.startsWith('idPhoto'))continue;const label=s.labels?.[key]||readable[key]||key;const div=document.createElement('div');div.className='field';div.innerHTML=`<b>${safe(label)}</b><span>${safe(Array.isArray(value)?value.join('، '):value)}</span>`;box.appendChild(div)}$('details').classList.add('open');$('attachmentPages').textContent='جارٍ تحميل المستمسكات…';try{const blob=await getPdf(s.code);if(current===s)await showAttachmentPages(blob,s)}catch(e){if(current===s)$('attachmentPages').textContent='تعذر عرض المستمسكات: '+e.message}}
+async function showDetails(s){current=s;$('detailTitle').textContent=nameOf(s);$('detailMeta').textContent=`رقم الاستمارة: ${s.code} • آخر تعديل: ${s.editCount?new Date(s.updatedAt).toLocaleString('ar-IQ'):'لا يوجد'} • بواسطة: ${s.editedBy==='admin'?'الأدمن':s.editedBy==='student'?'الطالب':'لم تعدّل'}`;const box=$('detailFields');box.replaceChildren();for(const [key,value] of Object.entries(s.values||{})){if(value===''||value===null||value===undefined||key.startsWith('idPhoto'))continue;const label=s.labels?.[key]||readable[key]||key;const div=document.createElement('div');div.className='field';div.innerHTML=`<b>${safe(label)}</b><span>${safe(Array.isArray(value)?value.join('، '):value)}</span>`;box.appendChild(div)}$('detailPhoto').hidden=true;$('detailPhotoEmpty').hidden=false;$('details').classList.add('open');$('attachmentPages').innerHTML='<div class="attachment-empty">جارٍ تحميل المستمسكات…</div>';try{const blob=await getPdf(s.code);if(current===s)await showAttachmentPages(blob,s)}catch(e){if(current===s){$('attachmentPages').innerHTML=`<div class="attachment-empty">${safe(e.message)}</div>`;$('detailMeta').textContent+=' • '+e.message}}}
 async function updateStorageStatus(){try{const r=await api('admin/storage-status');const d=await r.json();$('storageStatus').textContent=r.ok&&d.configured?`Supabase جاهز • ${d.bucket}`:'إعداد تخزين Supabase ناقص'}catch{$('storageStatus').textContent='تعذر التحقق من Supabase'}}
 async function start(){ $('loginCard').classList.add('hidden');$('panel').classList.remove('hidden');$('logout').classList.remove('hidden');await load();await updateStorageStatus() }
 $('loginForm').addEventListener('submit',async e=>{e.preventDefault();$('loginError').textContent='';const btn=e.submitter;btn.disabled=true;try{const r=await api('admin/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:$('username').value.trim(),password:$('password').value,hwid:authglassDeviceId()})});const d=await r.json();if(!r.ok)throw Error(d.error||'تعذر تسجيل الدخول');$('password').value='';await start()}catch(err){$('loginError').textContent=err.message}finally{btn.disabled=false}});
