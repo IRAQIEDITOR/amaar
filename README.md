@@ -1,6 +1,6 @@
 # استمارة EMIS — Cloudflare Pages
 
-المشروع يضم واجهة الاستمارة ولوحة الأدمن وCloudflare Pages Functions. قاعدة D1 تحفظ حقول الاستمارة وسجل التعديلات، وحاوية R2 خاصة تحفظ ملف PDF النهائي فقط لكل طالب. لا تُرفع صور منفصلة.
+المشروع يضم واجهة الاستمارة ولوحة الأدمن وCloudflare Pages Functions. قاعدة D1 تحفظ حقول الاستمارة وسجل التعديلات ومعرّف PDF، بينما تحفظ Google Drive في مجلد خاص ملف PDF النهائي فقط لكل طالب. لا تُرفع صور منفصلة.
 
 ## ما يحتويه المشروع
 
@@ -13,10 +13,10 @@
 
 1. أنشئ مستودع GitHub وارفع **محتويات هذا المجلد** إليه.
 2. من Cloudflare Pages أنشئ مشروعاً مربوطاً بالمستودع، واضبط إعدادات البناء: أمر البناء `npm install`، ومجلد الإخراج `public`.
-3. أنشئ قاعدة D1 باسم `emis-students` وحاوية R2 باسم `emis-private-pdfs`. اترك R2 خاصة ولا تفعّل النشر العام للحاوية.
-4. انسخ معرّف D1 إلى `database_id` في `wrangler.toml`. يجب أن تكون أسماء الربط كما في الملف: D1 binding باسم `DB` وR2 binding باسم `PDFS`.
-5. أضف `SESSION_SECRET` كسر في إعدادات Cloudflare Pages، بقيمة عشوائية طويلة لا تقل عن 32 بايت. لا تضعه في GitHub. بيانات `AUTHGLASS_APP_ID` و`AUTHGLASS_VERSION` و`AUTHGLASS_ENDPOINT` مضبوطة في `wrangler.toml`، ويمكن تغييرها هناك إذا تغيّر تطبيق AuthGlass.
-6. سجّل Wrangler في Cloudflare بالأمر `npx wrangler login`، وطبّق ملفات الترحيل على قاعدة D1 البعيدة بالأمر `npx wrangler d1 migrations apply emis-students --remote`، ثم أعد النشر.
+3. أنشئ قاعدة D1 باسم `emis-students`، ثم ضع معرّفها في `database_id` بملف `wrangler.toml` وربطها باسم `DB`.
+4. أنشئ تطبيق OAuth شخصي في Google Auth Platform، فعّل Google Drive API، وأنشئ OAuth Web Client. استخدم عنوان العودة الدقيق: `https://<نطاق Cloudflare Pages>/api/admin/drive-callback`، والنطاق المسموح: `https://<نطاق Cloudflare Pages>`. اطلب الصلاحية `https://www.googleapis.com/auth/drive.file`.
+5. أضف `GOOGLE_CLIENT_ID` كمتغير و`GOOGLE_CLIENT_SECRET` و`SESSION_SECRET` كأسرار في إعدادات Cloudflare Pages. لا تضع أي سر في GitHub. بيانات AuthGlass مضبوطة في `wrangler.toml`.
+6. سجّل Wrangler بالأمر `npx wrangler login` وطبّق ملفات الترحيل بالأمر `npx wrangler d1 migrations apply emis-students --remote`، ثم أعد النشر. بعد ذلك سجّل دخول الأدمن وافتح لوحة الإدارة واضغط «ربط Google Drive» مرة واحدة للموافقة وإنشاء مجلد خاص.
 7. لوحة الأدمن على `/admin.html`، واستبيان الطالب على `/`.
 
 ## سلوك التعديل والتخزين
