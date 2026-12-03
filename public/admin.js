@@ -9,33 +9,18 @@ function authglassDeviceId(){let id=localStorage.getItem('emis-authglass-device'
 async function load(){const q=$('search').value.trim();const r=await api(`admin/students?q=${encodeURIComponent(q)}`);const d=await r.json();if(!r.ok)throw Error(d.error||'تعذر تحميل القائمة');students=d.students||[];render()}
 function render(){ $('count').textContent=`${students.length} طالب`;const body=$('students');body.replaceChildren();$('empty').classList.toggle('hidden',students.length>0);for(const s of students){const tr=document.createElement('tr'),edited=s.editedBy==='admin'?'عدّل الأدمن':s.editedBy==='student'?'عدّل الطالب':'لم تُعدّل';const badge=s.editCount?'<span class="badge edited">'+edited+'</span>':'<span class="badge">جديدة</span>';tr.innerHTML=`<td>${safe(nameOf(s))}</td><td>${safe(s.code)}</td><td>${safe(dateOf(s))}</td><td>${safe(s.editCount?new Date(s.updatedAt).toLocaleString('ar-IQ'):'—')}</td><td>${badge}</td><td><div class="actions"><button class="soft" data-action="open" data-code="${safe(s.code)}">فتح الاستمارة</button><button class="primary" data-action="pdf" data-code="${safe(s.code)}">تنزيل PDF</button></div></td>`;body.appendChild(tr)}}
 async function getPdf(code){const r=await api(`admin/pdf/${encodeURIComponent(code)}`);if(!r.ok){const d=await r.json().catch(()=>({}));throw Error(d.error||'تعذر تنزيل PDF')}return await r.blob()}
-async function showStudentPhoto(pdf,student){
- if(!pdf?.numPages||current!==student)return;
- const page=await pdf.getPage(1),base=page.getViewport({scale:1}),scale=794/base.width,viewport=page.getViewport({scale}),pageCanvas=document.createElement('canvas');
- pageCanvas.width=Math.ceil(viewport.width);pageCanvas.height=Math.ceil(viewport.height);
- await page.render({canvasContext:pageCanvas.getContext('2d'),viewport}).promise;
- if(current!==student)return;
- const photoCanvas=document.createElement('canvas');photoCanvas.width=440;photoCanvas.height=536;
- photoCanvas.getContext('2d').drawImage(pageCanvas,45,38,110,134,0,0,photoCanvas.width,photoCanvas.height);
- const item=document.createElement('div'),label=document.createElement('b'),img=document.createElement('img');
- item.className='field';item.style.gridColumn='1 / -1';label.textContent='صورة الطالب من الاستمارة';
- img.src=photoCanvas.toDataURL('image/jpeg',.94);img.alt='صورة الطالب';img.style.cssText='display:block;width:110px;height:134px;object-fit:cover;margin:8px auto;border:1px solid #d9e4e1;border-radius:6px;background:#fff';
- item.append(label,img);$('detailFields').prepend(item);
-}
 async function showAttachmentPages(blob,student){
  const box=$('attachmentPages');box.replaceChildren();
- if(!window.pdfjsLib){box.textContent='تعذر تحميل عارض المستمسكات.';return}
+ if(!window.pdfjsLib){box.textContent='تعذر تحميل عارض الاستمارة.';return}
  pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
  const pdf=await pdfjsLib.getDocument({data:await blob.arrayBuffer()}).promise;
- await showStudentPhoto(pdf,student).catch(()=>{});
- if(current!==student)return;
- if(pdf.numPages<2){box.textContent='لا توجد صفحات مستمسكات محفوظة.';return}
- for(let n=2;n<=pdf.numPages;n++){
+ for(let n=1;n<=pdf.numPages;n++){
   if(current!==student)return;
   const page=await pdf.getPage(n),viewport=page.getViewport({scale:1.2}),wrap=document.createElement('article'),title=document.createElement('h4'),canvas=document.createElement('canvas');
-  wrap.className='attachment-page';title.textContent='صفحة مستمسكات '+(n-1);canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);wrap.append(title,canvas);box.appendChild(wrap);
+  wrap.className='attachment-page';title.textContent=n===1?'الاستمارة مع صورة الطالب':'صفحة مستمسكات '+(n-1);canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);wrap.append(title,canvas);box.appendChild(wrap);
   await page.render({canvasContext:canvas.getContext('2d'),viewport}).promise;
  }
+ if(pdf.numPages<2&&current===student){const note=document.createElement('p');note.className='small';note.textContent='لا توجد صفحات مستمسكات محفوظة.';box.appendChild(note)}
 }
 function download(blob,name){const a=document.createElement('a'),url=URL.createObjectURL(blob);a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}
 async function showDetails(s){current=s;$('detailTitle').textContent=nameOf(s);$('detailMeta').textContent=`رمز الاستمارة: ${s.code} • آخر تعديل: ${s.editCount?new Date(s.updatedAt).toLocaleString('ar-IQ'):'لا يوجد'} • بواسطة: ${s.editedBy==='admin'?'الأدمن':s.editedBy==='student'?'الطالب':'لم تعدّل'}`;const box=$('detailFields');box.replaceChildren();for(const [key,value] of Object.entries(s.values||{})){if(value===''||value===null||value===undefined||key.startsWith('idPhoto'))continue;const label=s.labels?.[key]||readable[key]||key;const div=document.createElement('div');div.className='field';div.innerHTML=`<b>${safe(label)}</b><span>${safe(Array.isArray(value)?value.join('، '):value)}</span>`;box.appendChild(div)}$('details').classList.add('open');$('attachmentPages').textContent='جارٍ تحميل المستمسكات…';try{const blob=await getPdf(s.code);if(current===s)await showAttachmentPages(blob,s)}catch(e){if(current===s)$('attachmentPages').textContent='تعذر عرض المستمسكات: '+e.message}}
