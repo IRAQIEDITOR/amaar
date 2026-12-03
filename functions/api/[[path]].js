@@ -105,12 +105,13 @@ function asciiDigits(value) {
 }
 function normalizeStudentValues(input) {
   const values = { ...(input || {}) };
-  values.idNumber = asciiDigits(values.idNumber).replace(/\D/g, '');
+  const rawId = asciiDigits(values.idNumber).trim();
   values.phone = normalizeStudentPhone(values.phone);
-  if (!values.idNumber) return { error: 'رقم الهوية مطلوب.' };
-  if (values.idType === 'national' && !/^\d{12}$/.test(asciiDigits(input?.idNumber))) {
+  if (!/^\d+$/.test(rawId)) return { error: 'رقم الهوية يجب أن يحتوي على أرقام فقط.' };
+  if (values.idType === 'national' && !/^\d{12}$/.test(rawId)) {
     return { error: 'رقم البطاقة الوطنية يجب أن يتكون من 12 رقمًا بالضبط.' };
   }
+  values.idNumber = rawId;
   if (!/^07[78]\d{8}$/.test(values.phone)) return { error: 'رقم الهاتف يجب أن يكون 11 رقمًا ويبدأ بـ 077 أو 078.' };
   return { values };
 }
