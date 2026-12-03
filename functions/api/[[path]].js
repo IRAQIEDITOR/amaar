@@ -94,9 +94,9 @@ async function getRecord(env, code) {
 }
 function supabaseConfig(env) {
   const base = String(env.SUPABASE_URL || '').replace(/\\/+$/, '');
-  const key = env.SUPABASE_SERVICE_ROLE_KEY;
+  const key = env.SUPABASE_SECRET_KEY;
   const bucket = String(env.SUPABASE_BUCKET || 'emis-student-pdfs').trim();
-  if (!base || !key) throw new Error('إعداد تخزين Supabase غير مكتمل. أضف SUPABASE_URL وSUPABASE_SERVICE_ROLE_KEY في أسرار Cloudflare.');
+  if (!base || !key) throw new Error('إعداد تخزين Supabase غير مكتمل. أضف SUPABASE_URL وSUPABASE_SECRET_KEY في أسرار Cloudflare.');
   let parsed;
   try { parsed = new URL(base); } catch { throw new Error('رابط مشروع Supabase غير صالح.'); }
   if (parsed.protocol !== 'https:') throw new Error('يجب أن يستخدم رابط Supabase اتصال HTTPS.');
@@ -238,7 +238,7 @@ export async function onRequest(context) {
     if (!sessionValid) return json({ error: 'سجّل دخول الأدمن أولاً.' }, 401);
     if (request.method === 'GET' && action === 'me') return json({ ok: true });
     if (request.method === 'GET' && action === 'storage-status') {
-      const configured = Boolean(env.SUPABASE_URL && env.SUPABASE_SERVICE_ROLE_KEY);
+      const configured = Boolean(env.SUPABASE_URL && env.SUPABASE_SECRET_KEY);
       return json({ configured, bucket: String(env.SUPABASE_BUCKET || 'emis-student-pdfs') });
     }
     if (action === 'students' && request.method === 'GET') {
