@@ -1,8 +1,8 @@
 (() => {
   const cloudForm = document.getElementById('emisForm');
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let mode = 'new', appCode = '', busy = false, savedAttachmentsAvailable = false;
-  window.emisSavedAttachmentsAvailable=false;
+  let mode = 'new', appCode = '', editPhone = '', busy = false, savedAttachmentsAvailable = false;
+  window.emisSavedAttachmentsAvailable=false;window.emisAttachmentsChanged=false;window.emisNewAttachmentIds={};
   const api = (path, options={}) => fetch(`/api/${path}`, { credentials:'same-origin', ...options });
   const labels = {firstName:'اسم الطالب',fatherName:'اسم الأب',paternalGrandfather:'اسم والد الأب',paternalGreatGrandfather:'اسم جد الأب',surname:'اللقب',motherName:'اسم الأم',maternalGrandfather:'اسم والد الأم',maternalGreatGrandfather:'اسم جد الأم',year:'سنة التولد',month:'شهر التولد',day:'يوم التولد',idType:'نوع الهوية',idNumber:'رقم البطاقة / الهوية',idIssuer:'جهة الإصدار',idRegister:'السجل',idPage:'الصحيفة',idOtherType:'نوع الوثيقة الأخرى',idCivilNumber:'رقم هوية الأحوال',nationality:'الجنسية',birthCountry:'دولة التولد',birthPlace:'مسقط الرأس',motherTongue:'لغة الأم',marital:'الحالة الاجتماعية',blood:'فئة الدم',religion:'الديانة',phone:'رقم الهاتف',studyLanguage:'لغة الدراسة',special:'الاحتياجات الخاصة',specialOther:'تفاصيل الاحتياج',living:'المستوى المعيشي',welfare:'الرعاية الاجتماعية',grade:'الصف الدراسي',section:'الشعبة',governorate:'المحافظة',city:'المدينة / القرية',district:'الحي',mahalla:'المحلة',alley:'الزقاق',landmark:'أقرب نقطة دالة',studentDocType:'نوع مستمسك الطالب',fatherStatus:'حالة الأب',fatherDocType:'نوع مستمسك الأب',motherStatus:'حالة الأم',motherDocType:'نوع مستمسك الأم'};
   const randomCode = () => { const b=new Uint8Array(7); crypto.getRandomValues(b); return Array.from(b,x=>alphabet[x&31]).join(''); };
@@ -47,7 +47,7 @@
       else if(el.type==='checkbox')el.checked=Array.isArray(v)?v.includes(el.value):Boolean(v);
       else el.value=Array.isArray(v)?v.join('، '):String(v??'');
     }
-    for(const el of controls)el.dispatchEvent(new Event('change',{bubbles:true}));
+    for(const el of controls)if(el.name!=='idType')el.dispatchEvent(new Event('change',{bubbles:true}));
     const birthYear=document.getElementById('birthYear'),birthMonth=document.getElementById('birthMonth'),birthDay=document.getElementById('birthDay');
     if(birthYear&&birthMonth&&birthDay&&(normalized.birthYear||normalized.birthMonth||normalized.birthDay)){
       if(normalized.birthYear)birthYear.value=String(normalized.birthYear);
@@ -56,17 +56,57 @@
       if(normalized.birthDay){const dayNumber=parseInt(String(normalized.birthDay).replace(/[^0-9]/g,''),10);if(Number.isFinite(dayNumber))birthDay.value=String(dayNumber);}
     }
   }
-  async function restoreStudentPortrait(code) {
-    if(!window.pdfjsLib || typeof photoData==='undefined')return;
-    const response=await api(`admin/pdf/${encodeURIComponent(code)}`);if(!response.ok)return;
-    const buffer=await response.arrayBuffer();pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-    const pdf=await pdfjsLib.getDocument({data:buffer}).promise,page=await pdf.getPage(1),viewport=page.getViewport({scale:2});
-    const canvas=document.createElement('canvas');canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
+  async function loadSavedPdf(code,phone='') {
+    if(!window.pdfjsLib)throw Error('عارض المستندات غير متاح. حدّث الصفحة وحاول مرة أخرى.');
+    const path=mode==='admin-edit'?`admin/pdf/${encodeURIComponent(code)}`:`student/pdf/${encodeURIComponent(code)}?phone=${encodeURIComponent(phone)}`;
+    const response=await api(path);if(!response.ok){const data=await response.json().catch(()=>({}));throw Error(data.error||'تعذر تحميل ملف الطالب');}
+    pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    return await pdfjsLib.getDocument({data:await response.arrayBuffer()}).promise;
+  }
+  async function restoreStudentPortrait(pdf) {
+    if(!pdf||typeof photoData==='undefined')return;
+    const page=await pdf.getPage(1),viewport=page.getViewport({scale:3}),canvas=document.createElement('canvas');
+    canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
     await page.render({canvasContext:canvas.getContext('2d'),viewport}).promise;
-    const sx=canvas.width/794,sy=canvas.height/1123,portrait=document.createElement('canvas');portrait.width=220;portrait.height=268;
+    const sx=canvas.width/794,sy=canvas.height/1123,portrait=document.createElement('canvas');portrait.width=330;portrait.height=402;
     portrait.getContext('2d').drawImage(canvas,45*sx,38*sy,110*sx,134*sy,0,0,portrait.width,portrait.height);
-    photoData=portrait.toDataURL('image/jpeg',.92);
+    photoData=portrait.toDataURL('image/jpeg',.94);
     const preview=document.getElementById('photoPreview');if(preview)preview.innerHTML=`<img alt="صورة الطالب" src="${photoData}" style="width:100%;height:100%;object-fit:cover">`;
+  }
+  async function restoreStudentAttachments(pdf) {
+    if(!pdf||pdf.numPages<2)return false;
+    for(const key of Object.keys(attachmentData))delete attachmentData[key];
+    for(const key of Object.keys(attachmentPreviewData))delete attachmentPreviewData[key];
+    drawAttachmentCards();
+    const pageWidth=2480,pageHeight=3508,ppm=pageWidth/210,margin=10*ppm,gap=3*ppm;
+    const people=[{front:'studentFront',back:'studentBack',type:studentDocType(),alive:true},
+      {front:'fatherFront',back:'fatherBack',type:document.getElementById('fatherDocType').value,alive:!parentDeceased('father')},
+      {front:'motherFront',back:'motherBack',type:document.getElementById('motherDocType').value,alive:!parentDeceased('mother')}].filter(p=>p.alive);
+    let attachmentPage=1,y=margin;const pageCache=new Map();
+    const renderPage=async pageNo=>{
+      if(pageCache.has(pageNo))return pageCache.get(pageNo);
+      const page=await pdf.getPage(pageNo+1),base=page.getViewport({scale:1}),viewport=page.getViewport({scale:pageWidth/base.width}),canvas=document.createElement('canvas');
+      canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
+      await page.render({canvasContext:canvas.getContext('2d'),viewport}).promise;pageCache.set(pageNo,canvas);return canvas;
+    };
+    const savePreview=(id,canvas)=>{
+      const src=canvas.toDataURL('image/jpeg',.95);attachmentData[id]=src;attachmentPreviewData[id]=src;
+      const preview=document.getElementById(`preview-${id}`);if(preview)preview.innerHTML=`<img src="${src}" alt="المستمسك المحفوظ">`;
+      const view=attachmentGrid.querySelector(`[data-doc-view="${id}"]`),crop=attachmentGrid.querySelector(`[data-doc-crop="${id}"]`);if(view)view.hidden=false;if(crop)crop.hidden=false;
+    };
+    for(const person of people){
+      const cardW=87*ppm,cardH=(person.type==='national'?56:100)*ppm,bottom=pageHeight-margin;
+      if(y+cardH>bottom){attachmentPage++;y=margin}
+      const page=await renderPage(attachmentPage),left=(pageWidth-(cardW*2+gap))/2;
+      for(const [id,x] of [[person.back,left],[person.front,left+cardW+gap]]){
+        const crop=document.createElement('canvas');crop.width=Math.round(cardW);crop.height=Math.round(cardH);
+        crop.getContext('2d').drawImage(page,x,y,cardW,cardH,0,0,crop.width,crop.height);savePreview(id,crop);
+      }
+      y+=cardH+5*ppm;
+    }
+    let deathPage=attachmentPage+2;
+    for(const who of ['father','mother'])if(parentDeceased(who)&&deathPage<=pdf.numPages){const page=await pdf.getPage(deathPage),viewport=page.getViewport({scale:pageWidth/page.getViewport({scale:1}).width}),canvas=document.createElement('canvas');canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);await page.render({canvasContext:canvas.getContext('2d'),viewport}).promise;savePreview(`${who}Death`,canvas);deathPage++;}
+    refreshAttachmentVisibility();return true;
   }
   function showResult() {
     const attachments=document.getElementById('attachmentsView');
@@ -96,8 +136,8 @@
   async function saveStudent() {
     if(busy)return;busy=true;const button=document.getElementById('cloudSaveButton');if(button)button.disabled=true;
     try {
-      const keepAttachments=mode==='student-edit'&&savedAttachmentsAvailable&&!Object.values(attachmentData).some(Boolean);const pdf=await renderPdf(keepAttachments),data=await postPdf('student/save',{code:appCode,mode:mode==='student-edit'?'edit':'create',keepAttachments,...serialize()},pdf);
-      mode='student-edit';appCode=data.code;document.getElementById('serialNumber').textContent=appCode;
+      const keepAttachments=mode==='student-edit'&&savedAttachmentsAvailable&&!window.emisAttachmentsChanged;const pdf=await renderPdf(keepAttachments),data=await postPdf('student/save',{code:appCode,mode:mode==='student-edit'?'edit':'create',authPhone:mode==='student-edit'?editPhone:'',keepAttachments,...serialize()},pdf);
+      mode='student-edit';appCode=data.code;editPhone=serialize().values.phone||editPhone;savedAttachmentsAvailable=true;window.emisSavedAttachmentsAvailable=true;window.emisAttachmentsChanged=false;window.emisNewAttachmentIds={};document.getElementById('serialNumber').textContent=appCode;
       status(`تم الحفظ. رمز الاستمارة ${appCode}؛ احتفظ به إذا احتجت التعديل لاحقاً.`);saveButton('حفظ التعديلات',saveStudent);
     } catch(e) {status(`${e.message} اضغط إعادة المحاولة لحفظها.`,true);saveButton('إعادة المحاولة',saveStudent);}
     finally {busy=false;if(button)button.disabled=false;}
@@ -113,28 +153,37 @@
   function addStudentEditBox() {
     const intro=document.querySelector('#formView .intro');if(!intro)return;
     const box=document.createElement('section');box.className='card';box.style.cssText='margin-bottom:16px;padding:14px 18px';
-    box.innerHTML='<div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap"><strong style="color:#084e49">تعديل استمارة سابقة</strong><button id="showEditSearch" type="button" class="btn secondary">بحث برمز الاستمارة</button><div id="editSearchBox" hidden style="display:flex;gap:7px;flex:1;min-width:220px"><input id="editCode" maxlength="7" placeholder="رمز من 7 أحرف وأرقام" autocomplete="off" style="height:40px;border:1px solid #cbd9d6;border-radius:8px;padding:6px 10px;font:inherit;min-width:0;flex:1"><button id="findEdit" type="button" class="btn primary">بحث</button></div></div><p id="editMessage" style="margin:5px 0 0;font-size:12px;color:#687776"></p>';
+    box.innerHTML='<div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap"><strong style="color:#084e49">تعديل استمارة سابقة</strong><button id="showEditSearch" type="button" class="btn secondary">بحث برمز الاستمارة</button><div id="editSearchBox" hidden style="display:flex;gap:7px;flex:1;min-width:220px"><input id="editCode" maxlength="7" placeholder="رمز من 7 أحرف وأرقام" autocomplete="off" style="height:40px;border:1px solid #cbd9d6;border-radius:8px;padding:6px 10px;font:inherit;min-width:0;flex:1"><input id="editPhone" inputmode="numeric" autocomplete="tel" placeholder="رقم الهاتف المسجل" style="height:40px;border:1px solid #cbd9d6;border-radius:8px;padding:6px 10px;font:inherit;min-width:0;flex:1"><button id="findEdit" type="button" class="btn primary">بحث</button></div></div><p id="editMessage" style="margin:5px 0 0;font-size:12px;color:#687776"></p>';
     intro.after(box);
     box.querySelector('#showEditSearch').onclick=()=>{box.querySelector('#editSearchBox').hidden=false;box.querySelector('#editCode').focus();};
     box.querySelector('#findEdit').onclick=async()=>{
-      const code=box.querySelector('#editCode').value.replace(/[\s-]/g,'').toUpperCase(),msg=box.querySelector('#editMessage');
-      if(!/^[A-Z0-9]{7}$/.test(code)){msg.textContent='الرمز يتكون من سبعة أحرف وأرقام.';msg.style.color='#a93630';return;}
+      const code=box.querySelector('#editCode').value.replace(/[\\s-]/g,'').toUpperCase(),phoneRaw=box.querySelector('#editPhone').value.replace(/[٠-٩۰-۹]/g,d=>String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d)%10)),phone=phoneRaw.replace(/\\D/g,''),msg=box.querySelector('#editMessage');
+      if(!/^[A-Z0-9]{7}$/.test(code)){msg.textContent='رمز الاستمارة يتكون من سبعة أحرف وأرقام.';msg.style.color='#a93630';return;}
+      if(!/^07[78]\\d{8}$/.test(phone)){msg.textContent='اكتب رقم الهاتف المسجل، ويبدأ بـ 077 أو 078.';msg.style.color='#a93630';return;}
       msg.textContent='جارٍ البحث…';
-      try{const r=await api(`student/${code}`),d=await r.json();if(!r.ok)throw Error(d.error||'رمز الاستمارة غير صحيح');appCode=code;mode='student-edit';fill(d.values);savedAttachmentsAvailable=true;window.emisSavedAttachmentsAvailable=true;document.getElementById('savedAttachmentsNote').hidden=false;msg.textContent='عُثر على الاستمارة وظهرت بياناتها. المستمسكات السابقة تبقى محفوظة عند تعديل البيانات، لكن صورها لا تظهر هنا حالياً.';msg.style.color='#0b655d';}
-      catch(e){msg.textContent=e.message;msg.style.color='#a93630';}
+      try{
+        const r=await api(`student/${code}?phone=${encodeURIComponent(phone)}`),d=await r.json();if(!r.ok)throw Error(d.error||'رمز الاستمارة أو رقم الهاتف غير صحيح.');
+        appCode=code;editPhone=phone;mode='student-edit';fill(d.values);
+        const savedPdf=await loadSavedPdf(code,phone);await restoreStudentPortrait(savedPdf).catch(()=>{});
+        const hasSavedAttachments=await restoreStudentAttachments(savedPdf).catch(()=>false);
+        savedAttachmentsAvailable=!!savedPdf&&savedPdf.numPages>1;window.emisSavedAttachmentsAvailable=savedAttachmentsAvailable;window.emisAttachmentsChanged=false;window.emisNewAttachmentIds={};
+        document.getElementById('savedAttachmentsNote').hidden=!savedAttachmentsAvailable;
+        msg.textContent=hasSavedAttachments?'عُثر على الاستمارة. عُبئت البيانات وتاريخ الميلاد والصورة والمستمسكات، وتقدر تعدلها.':'عُثر على البيانات والصورة، ولم توجد صفحات مرفقات محفوظة.';
+        msg.style.color='#0b655d';
+      }catch(e){msg.textContent=e.message;msg.style.color='#a93630';}
     };
   }
   async function enterAdminEdit(code) {
     mode='admin-edit';appCode=code;
     try {
-      const r=await api(`admin/student/${encodeURIComponent(code)}`),d=await r.json();if(!r.ok)throw Error(d.error||'تعذر فتح الاستمارة');fill(d.values);await restoreStudentPortrait(code).catch(()=>{});
+      const r=await api(`admin/student/${encodeURIComponent(code)}`),d=await r.json();if(!r.ok)throw Error(d.error||'تعذر فتح الاستمارة');fill(d.values);const savedPdf=await loadSavedPdf(code);await restoreStudentPortrait(savedPdf).catch(()=>{});await restoreStudentAttachments(savedPdf).catch(()=>{});
       const note=document.createElement('div');note.className='card';note.style.cssText='margin:0 auto 14px;max-width:1120px;color:#795515';note.textContent=`تعديل إداري للاستمار ة ${code}. لا تحتاج لإعادة رفع المستمسكات.`;document.querySelector('.intro').after(note);
       cloudForm.addEventListener('submit',e=>{e.preventDefault();e.stopImmediatePropagation();document.getElementById('errorBox').classList.remove('show');const missing=[];for(const el of cloudForm.querySelectorAll('[required]')){if(el.type==='radio'){if(!cloudForm.querySelector(`input[name="${el.name}"]:checked`)&&!missing.some(x=>x.type==='radio'&&x.name===el.name))missing.push(el)}else if(!el.value.trim()||!el.checkValidity())missing.push(el)}if(missing.length){const first=missing[0];first.scrollIntoView({behavior:'smooth',block:'center'});if(first.type!=='radio')first.focus({preventScroll:true});status('أكمل الخانات المطلوبة والمحددة قبل حفظ التعديل.',true);return}buildPrint();showResult();saveButton('حفظ تعديل الأدمن',saveAdmin);status('عدّل الحقول ثم احفظ؛ سيبقى ملف المستمسكات السابق مرفقاً.');},true);
       cloudForm.querySelector('[type="submit"]').textContent='التالي';
       document.getElementById('editBtn').textContent='رجوع للأدمن';
     } catch(e) {alert(e.message);location.href='/admin.html';}
   }
-  cloudForm.addEventListener('reset',()=>{mode='new';appCode='';savedAttachmentsAvailable=false;window.emisSavedAttachmentsAvailable=false;},true);
+  cloudForm.addEventListener('reset',()=>{mode='new';appCode='';editPhone='';savedAttachmentsAvailable=false;window.emisSavedAttachmentsAvailable=false;window.emisAttachmentsChanged=false;window.emisNewAttachmentIds={};},true);
   addStudentEditBox();
   const adminEdit=new URLSearchParams(location.search).get('adminEdit');if(adminEdit)enterAdminEdit(adminEdit.toUpperCase());
   document.getElementById('attachmentsNext')?.addEventListener('click',()=>{
