@@ -6,12 +6,9 @@ compatibility_flags = ["nodejs_compat"]
 [[d1_databases]]
 binding = "DB"
 database_name = "emis-students"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "f5ae3d69-51db-4369-950c-7e14e6cb856d"
 migrations_dir = "migrations"
 
-[[r2_buckets]]
-binding = "PDFS"
-bucket_name = "emis-private-pdfs"
 
 [vars]
 MAX_PDF_BYTES = "25000000"
