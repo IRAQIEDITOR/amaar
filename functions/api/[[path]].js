@@ -93,7 +93,8 @@ async function getRecord(env, code) {
     .bind(code).first();
 }
 function supabaseConfig(env) {
-  const base = String(env.SUPABASE_URL || '').replace(/\\/+$/, '');
+  let base = String(env.SUPABASE_URL || '');
+  while (base.endsWith('/')) base = base.slice(0, -1);
   const key = env.SUPABASE_SECRET_KEY;
   const bucket = String(env.SUPABASE_BUCKET || 'emis-student-pdfs').trim();
   if (!base || !key) throw new Error('إعداد تخزين Supabase غير مكتمل. أضف SUPABASE_URL وSUPABASE_SECRET_KEY في أسرار Cloudflare.');
@@ -115,7 +116,6 @@ async function storageUpload(env, existingPath, bytes, code) {
   const response = await fetch(supabaseObjectUrl(env, objectPath), {
     method: 'POST',
     headers: {
-      authorization: `Bearer ${key}`,
       apikey: key,
       'content-type': 'application/pdf',
       'cache-control': 'no-store',
@@ -133,7 +133,7 @@ async function storageDownload(env, objectPath) {
   if (!objectPath) throw new Error('مسار ملف PDF غير موجود.');
   const { key } = supabaseConfig(env);
   const response = await fetch(supabaseObjectUrl(env, objectPath, true), {
-    headers: { authorization: `Bearer ${key}`, apikey: key, 'cache-control': 'no-store' }
+    headers: { apikey: key, 'cache-control': 'no-store' }
   });
   if (!response.ok) {
     if (response.status === 404) throw new Error('ملف PDF غير موجود في تخزين Supabase.');
