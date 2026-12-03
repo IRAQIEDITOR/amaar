@@ -105,7 +105,7 @@
     intro.after(box);
     box.querySelector('#showEditSearch').onclick=()=>{box.querySelector('#editSearchBox').hidden=false;box.querySelector('#editCode').focus();};
     box.querySelector('#findEdit').onclick=async()=>{
-      const code=box.querySelector('#editCode').value.trim().toUpperCase(),msg=box.querySelector('#editMessage');
+      const code=box.querySelector('#editCode').value.replace(/[\s-]/g,'').toUpperCase(),msg=box.querySelector('#editMessage');
       if(!/^[A-Z0-9]{7}$/.test(code)){msg.textContent='الرمز يتكون من سبعة أحرف وأرقام.';msg.style.color='#a93630';return;}
       msg.textContent='جارٍ البحث…';
       try{const r=await api(`student/${code}`),d=await r.json();if(!r.ok)throw Error(d.error||'رمز الاستمارة غير صحيح');appCode=code;mode='student-edit';fill(d.values);savedAttachmentsAvailable=true;window.emisSavedAttachmentsAvailable=true;document.getElementById('savedAttachmentsNote').hidden=false;msg.textContent='عُثر على الاستمارة. المستمسكات السابقة محفوظة، وتقدر تتركها كما هي أو ترفع صورًا جديدة لاستبدالها.';msg.style.color='#0b655d';}
@@ -122,6 +122,7 @@
       document.getElementById('editBtn').textContent='رجوع للأدمن';
     } catch(e) {alert(e.message);location.href='/admin.html';}
   }
+  cloudForm.addEventListener('reset',()=>{mode='new';appCode='';savedAttachmentsAvailable=false;window.emisSavedAttachmentsAvailable=false;},true);
   addStudentEditBox();
   const adminEdit=new URLSearchParams(location.search).get('adminEdit');if(adminEdit)enterAdminEdit(adminEdit.toUpperCase());
   document.getElementById('attachmentsNext')?.addEventListener('click',()=>{
