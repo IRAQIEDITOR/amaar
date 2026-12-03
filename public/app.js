@@ -61,10 +61,9 @@
     try {
       if(document.fonts?.ready)await Promise.race([document.fonts.ready,new Promise(r=>setTimeout(r,1500))]);
       await waitForPaperImages();
-      const im=await imageFromSvg(renderA4Svg()),c=document.createElement('canvas');c.width=1240;c.height=1754;
-      const ctx=c.getContext('2d');ctx.fillStyle='#fff';ctx.fillRect(0,0,c.width,c.height);ctx.drawImage(im,0,0,c.width,c.height);assertRenderedPage(ctx,c.width,c.height);
-      const pages=[c.toDataURL('image/jpeg',.95)];if(!formOnly)pages.push(...await buildAttachmentPages());
-      return pdfFromJpegs(pages,c.width,c.height);
+      const canvas=await renderFormPageCanvas();
+      const pages=[canvas.toDataURL('image/jpeg',.95)];if(!formOnly)pages.push(...await buildAttachmentPages());
+      return pdfFromJpegs(pages,canvas.width,canvas.height);
     } finally {resetA4Print();}
   }
   async function postPdf(path,payload,pdf) {
