@@ -11,7 +11,7 @@ migrations_dir = "migrations"
 
 
 [vars]
-MAX_PDF_BYTES = "25000000"
+MAX_PDF_BYTES = "25000000"\nSUPABASE_BUCKET = "emis-student-pdfs"
 AUTHGLASS_APP_ID = "app_0a23eb7f7ad6d9c3746d1f7d"
 AUTHGLASS_VERSION = "1.0.0"
 AUTHGLASS_ENDPOINT = "https://key.iqscoopcenter.workers.dev/api/client"
