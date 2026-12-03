@@ -92,6 +92,14 @@ async function getRecord(env, code) {
   return env.DB.prepare('SELECT code, values_json, labels_json, pdf_key, created_at, updated_at, edited_by, edit_count FROM applications WHERE code = ?')
     .bind(code).first();
 }
+function normalizeStudentPhone(value) {
+  return String(value || '').replace(/[٠-٩۰-۹]/g, digit => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(digit) % 10)).replace(/\\D/g, '');
+}
+function phoneMatchesStudent(row, value) {
+  const stored = normalizeStudentPhone(JSON.parse(row.values_json || '{}').phone);
+  const supplied = normalizeStudentPhone(value);
+  return /^07[78]\\d{8}$/.test(stored) && stored === supplied;
+}
 function supabaseConfig(env) {
   let base = String(env.SUPABASE_URL || '');
   while (base.endsWith('/')) base = base.slice(0, -1);
@@ -279,10 +287,21 @@ export async function onRequest(context) {
     return json({ error: 'المسار غير موجود.' }, 404);
   }
 
+  if (area === 'student' && action === 'pdf' && request.method === 'GET' && codePattern.test(code)) {
+    if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
+    if (!await rateLimit(request, env, 'student-pdf', 20, 900)) return json({ error: 'محاولات كثيرة. حاول بعد قليل.' }, 429);
+    const row = await getRecord(env, code);
+    if (!row || !phoneMatchesStudent(row, url.searchParams.get('phone'))) return json({ error: 'رمز الاستمارة أو رقم الهاتف غير صحيح.' }, 404);
+    try {
+      const bytes = await storageDownload(env, row.pdf_key);
+      return new Response(bytes, { headers: { 'content-type': 'application/pdf', 'cache-control': 'private, no-store' } });
+    } catch (error) { return json({ error: error.message }, 502); }
+  }
   if (area === 'student' && request.method === 'GET' && action && codePattern.test(action)) {
     if (!await rateLimit(request, env, 'lookup', 40, 900)) return json({ error: 'محاولات كثيرة. حاول بعد قليل.' }, 429);
     const row = await getRecord(env, action.toUpperCase());
-    return row ? json({ code: row.code, values: JSON.parse(row.values_json), labels: JSON.parse(row.labels_json), updatedAt: row.updated_at }) : json({ error: 'رمز الاستمارة غير صحيح.' }, 404);
+    if (!row || !phoneMatchesStudent(row, url.searchParams.get('phone'))) return json({ error: 'رمز الاستمارة أو رقم الهاتف غير صحيح.' }, 404);
+    return json({ code: row.code, values: JSON.parse(row.values_json), labels: JSON.parse(row.labels_json), updatedAt: row.updated_at });
   }
   if (area === 'student' && action === 'save' && request.method === 'POST') {
     if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
@@ -294,7 +313,7 @@ export async function onRequest(context) {
       const existing = await getRecord(env, code);
       const stamp = now();
       if (payload.mode === 'edit') {
-        if (!existing) return json({ error: 'رمز الاستمارة غير صحيح.' }, 404);
+        if (!existing || !phoneMatchesStudent(existing, payload.authPhone)) return json({ error: 'رمز الاستمارة أو رقم الهاتف غير صحيح.' }, 404);
         const savedBytes = payload.keepAttachments === true ? await makeAdminPdf(env, existing.pdf_key, bytes) : bytes;
         const fileId = await storageUpload(env, existing.pdf_key, savedBytes, code);
         await env.DB.prepare('UPDATE applications SET values_json = ?, labels_json = ?, pdf_key = ?, updated_at = ?, edited_by = ?, edit_count = edit_count + 1 WHERE code = ?')
