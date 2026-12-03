@@ -36,7 +36,7 @@
     normalized.birthDay=alias('birthDay','day')||normalized.birthDay||'';
     const monthRaw=String(alias('birthMonth','month')||'').trim().replace(/[٠-٩]/g,d=>String('٠١٢٣٤٥٦٧٨٩'.indexOf(d)));
     const monthMap={'كانون الثاني':'1','يناير':'1','شباط':'2','فبراير':'2','آذار':'3','مارس':'3','نيسان':'4','أبريل':'4','ابريل':'4','أيار':'5','مايو':'5','حزيران':'6','يونيو':'6','تموز':'7','يوليو':'7','آب':'8','أغسطس':'8','اغسطس':'8','أيلول':'9','سبتمبر':'9','تشرين الأول':'10','أكتوبر':'10','اكتوبر':'10','تشرين الثاني':'11','نوفمبر':'11','كانون الأول':'12','ديسمبر':'12'};
-    normalized.birthMonth=/^\\d+$/.test(monthRaw)?String(parseInt(monthRaw,10)):monthMap[monthRaw]||monthRaw;
+    normalized.birthMonth=/^\d+$/.test(monthRaw)?String(parseInt(monthRaw,10)):monthMap[monthRaw]||monthRaw;
     for(const el of cloudForm.querySelectorAll('input[name="idType"]')) if(el.value===normalized.idType){el.checked=true;el.dispatchEvent(new Event('change',{bubbles:true}));}
     const controls=[...cloudForm.querySelectorAll('input,select,textarea'),...document.querySelectorAll('#attachmentsView select')];
     for(const el of controls) {
