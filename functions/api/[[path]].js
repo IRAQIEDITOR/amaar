@@ -259,6 +259,7 @@ export async function onRequest(context) {
       if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) return json({ error: 'أضف GOOGLE_CLIENT_ID وGOOGLE_CLIENT_SECRET في أسرار Cloudflare أولاً.' }, 503);
       const state = base64url(crypto.getRandomValues(new Uint8Array(32)));
       const expiry = new Date(Date.now() + 10 * 60 * 1000).toISOString();
+      await env.DB.prepare('DELETE FROM drive_oauth_states WHERE expires_at <= ?').bind(now()).run();
       await env.DB.prepare('INSERT INTO drive_oauth_states(state_hash, expires_at) VALUES(?, ?)').bind(base64url(await sha256(state)), expiry).run();
       const redirectUri = `${new URL(request.url).origin}/api/admin/drive-callback`;
       const params = new URLSearchParams({ client_id: env.GOOGLE_CLIENT_ID, redirect_uri: redirectUri, response_type: 'code', scope: 'https://www.googleapis.com/auth/drive.file', access_type: 'offline', prompt: 'consent', state });
@@ -279,14 +280,17 @@ export async function onRequest(context) {
         body: new URLSearchParams({ code, client_id: env.GOOGLE_CLIENT_ID || '', client_secret: env.GOOGLE_CLIENT_SECRET || '', redirect_uri: redirectUri, grant_type: 'authorization_code' })
       });
       const tokenResult = await tokenResponse.json().catch(() => ({}));
-      if (!tokenResponse.ok || !tokenResult.refresh_token || !tokenResult.access_token) return Response.redirect(`${url.origin}/admin.html?drive_error=token`, 303);
+      if (!tokenResponse.ok || !tokenResult.access_token) return Response.redirect(`${url.origin}/admin.html?drive_error=token`, 303);
+      const previousDrive = await driveConfig(env).catch(() => null);
+      const refreshToken = tokenResult.refresh_token || (previousDrive?.refresh_token_enc ? await decryptDriveToken(env.SESSION_SECRET, previousDrive.refresh_token_enc) : null);
+      if (!refreshToken) return Response.redirect(`${url.origin}/admin.html?drive_error=token`, 303);
       const folderResponse = await fetch('https://www.googleapis.com/drive/v3/files?fields=id,name', {
         method: 'POST', headers: { authorization: `Bearer ${tokenResult.access_token}`, 'content-type': 'application/json' },
         body: JSON.stringify({ name: 'EMIS-Student-PDFs', mimeType: 'application/vnd.google-apps.folder' })
       });
       const folder = await folderResponse.json().catch(() => ({}));
       if (!folderResponse.ok || !folder.id) return Response.redirect(`${url.origin}/admin.html?drive_error=folder`, 303);
-      const encrypted = await encryptDriveToken(env.SESSION_SECRET, tokenResult.refresh_token);
+      const encrypted = await encryptDriveToken(env.SESSION_SECRET, refreshToken);
       await env.DB.prepare('INSERT INTO drive_config(id, refresh_token_enc, folder_id, connected_at) VALUES(1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET refresh_token_enc = excluded.refresh_token_enc, folder_id = excluded.folder_id, connected_at = excluded.connected_at')
         .bind(encrypted, folder.id, now()).run();
       return Response.redirect(`${url.origin}/admin.html?drive=connected`, 303);
