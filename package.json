@@ -1,0 +1,17 @@
+{
+  "name": "emis-cloudflare",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "pages:dev": "wrangler pages dev public",
+    "db:local": "wrangler d1 migrations apply emis-students --local",
+    "db:remote": "wrangler d1 migrations apply emis-students --remote",
+    "deploy": "wrangler pages deploy public"
+  },
+  "dependencies": {
+    "pdf-lib": "^1.17.1"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
