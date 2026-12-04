@@ -95,7 +95,7 @@
     const savePreview=(id,canvas)=>{
       const src=canvas.toDataURL('image/jpeg',.95);attachmentData[id]=src;attachmentPreviewData[id]=src;
       const preview=document.getElementById(`preview-${id}`);if(preview)preview.innerHTML=`<img src="${src}" alt="المستمسك المحفوظ">`;
-      const view=attachmentGrid.querySelector(`[data-doc-view="${id}"]`),crop=attachmentGrid.querySelector(`[data-doc-crop="${id}"]`);if(view)view.hidden=false;if(crop)crop.hidden=false;
+      const view=attachmentGrid.querySelector(`[data-doc-view="${id}"]`),crop=attachmentGrid.querySelector(`[data-doc-crop="${id}"]`);if(view)view.hidden=false;if(crop)crop.hidden=false;attachmentGrid.querySelectorAll(`[data-doc-rotate-id="${id}"]`).forEach(button=>button.hidden=false);
     };
     for(const person of people){
       const cardW=87*ppm,cardH=(person.type==='national'?56:100)*ppm,bottom=pageHeight-margin;
