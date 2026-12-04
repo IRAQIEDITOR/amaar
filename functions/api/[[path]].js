@@ -115,14 +115,19 @@ function normalizeStudentValues(input) {
   if (!/^07[78]\d{8}$/.test(values.phone)) return { error: 'رقم الهاتف يجب أن يكون 11 رقمًا ويبدأ بـ 077 أو 078.' };
   return { values };
 }
-async function findIdentifierConflict(env, values, exceptCode = '') {
+async function findIdentifierConflict(env, values, exceptCode = '', originalValues = null) {
   const idNumber = normalizeStudentPhone(values.idNumber);
   const phone = normalizeStudentPhone(values.phone);
+  const originalId = normalizeStudentPhone(originalValues?.idNumber);
+  const originalPhone = normalizeStudentPhone(originalValues?.phone);
+  const checkId = !!idNumber && (!originalValues || idNumber !== originalId);
+  const checkPhone = !!phone && (!originalValues || phone !== originalPhone);
+  if (!checkId && !checkPhone) return '';
   const { results = [] } = await env.DB.prepare('SELECT code, values_json FROM applications WHERE code <> ?').bind(exceptCode).all();
   for (const row of results) {
     const saved = JSON.parse(row.values_json || '{}');
-    if (idNumber && normalizeStudentPhone(saved.idNumber) === idNumber) return 'رقم الهوية مسجل مسبقًا لطالب آخر.';
-    if (phone && normalizeStudentPhone(saved.phone) === phone) return 'رقم الهاتف مسجل مسبقًا. أدخل رقمًا آخر.';
+    if (checkId && normalizeStudentPhone(saved.idNumber) === idNumber) return 'رقم الهوية مسجل مسبقًا لطالب آخر.';
+    if (checkPhone && normalizeStudentPhone(saved.phone) === phone) return 'رقم الهاتف مسجل مسبقًا. أدخل رقمًا آخر.';
   }
   return '';
 }
@@ -336,14 +341,14 @@ export async function onRequest(context) {
     if (action === 'update' && request.method === 'POST' && codePattern.test(code)) {
       if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
       try {
-        if (!await getRecord(env, code)) return json({ error: 'لم نعثر على الاستمارة.' }, 404);
+        const row = await getRecord(env, code);
+        if (!row) return json({ error: 'لم نعثر على الاستمارة.' }, 404);
         const { payload, bytes } = await readForm(request, Number(env.MAX_PDF_BYTES || 25000000));
         const normalized = normalizeStudentValues(payload.values);
         if (normalized.error) return json({ error: normalized.error }, 400);
         payload.values = normalized.values;
-        const conflict = await findIdentifierConflict(env, payload.values, code);
+        const conflict = await findIdentifierConflict(env, payload.values, code, JSON.parse(row.values_json || '{}'));
         if (conflict) return json({ error: conflict }, 409);
-        const row = await getRecord(env, code);
         const pdf = await makeAdminPdf(env, row.pdf_key, bytes);
         const fileId = await storageUpload(env, row.pdf_key, pdf, code);
         const updated = now();
@@ -385,7 +390,7 @@ export async function onRequest(context) {
       payload.values = normalized.values;
       if (payload.mode === 'edit') {
         if (!existing || !phoneMatchesStudent(existing, payload.authPhone)) return json({ error: 'رمز الاستمارة أو رقم الهاتف غير صحيح.' }, 404);
-        const conflict = await findIdentifierConflict(env, payload.values, code);
+        const conflict = await findIdentifierConflict(env, payload.values, code, JSON.parse(existing.values_json || '{}'));
         if (conflict) return json({ error: conflict }, 409);
         const savedBytes = payload.keepAttachments === true ? await makeAdminPdf(env, existing.pdf_key, bytes) : bytes;
         const fileId = await storageUpload(env, existing.pdf_key, savedBytes, code);
