@@ -86,8 +86,16 @@ $('detailDelete').addEventListener('click',async()=>{try{if(current)await delete
 $('detailPdf').addEventListener('click',async()=>{if(!current)return;try{download(await getPdf(current.code),`استمارة-${nameOf(current)}-${current.code}.pdf`)}catch(e){$('detailMeta').textContent=e.message}});
 $('downloadStudentPhoto').addEventListener('click',()=>{if(!current||!$('detailPhoto').src)return;const a=document.createElement('a');a.href=$('detailPhoto').src;a.download=`${nameOf(current)}.jpg`;document.body.append(a);a.click();a.remove()});
 let zoomValue=100;
-function setZoom(value){zoomValue=Math.max(50,Math.min(300,Math.round(value/10)*10));$('zoomRange').value=String(zoomValue);$('zoomPercent').textContent=`${zoomValue}%`;$('zoomImage').style.width=`${zoomValue}%`;}
-function openAttachmentZoom(image){$('zoomImage').src=image.src;$('zoomTitle').textContent=image.closest('figure')?.querySelector('figcaption')?.textContent||image.alt||'عرض المستمسك';setZoom(100);$('attachmentZoom').classList.add('open')}
+const zoomStage=document.querySelector('.zoom-stage'),zoomImage=$('zoomImage');
+function setZoom(value){zoomValue=Math.max(50,Math.min(300,Math.round(value/10)*10));$('zoomRange').value=String(zoomValue);$('zoomPercent').textContent=`${zoomValue}%`;zoomImage.style.width=`${zoomValue}%`;if(zoomValue<=100){zoomStage.scrollLeft=0;zoomStage.scrollTop=0}}
+function openAttachmentZoom(image){zoomImage.src=image.src;zoomImage.draggable=false;$('zoomTitle').textContent=image.closest('figure')?.querySelector('figcaption')?.textContent||image.alt||'عرض المستمسك';zoomStage.scrollLeft=0;zoomStage.scrollTop=0;setZoom(100);$('attachmentZoom').classList.add('open')}
+zoomStage.addEventListener('wheel',e=>{if(!$('attachmentZoom').classList.contains('open'))return;e.preventDefault();const oldRect=zoomImage.getBoundingClientRect(),stageRect=zoomStage.getBoundingClientRect();if(!oldRect.width||!oldRect.height)return;const px=e.clientX-stageRect.left,py=e.clientY-stageRect.top,fx=Math.max(0,Math.min(1,(e.clientX-oldRect.left)/oldRect.width)),fy=Math.max(0,Math.min(1,(e.clientY-oldRect.top)/oldRect.height)),next=zoomValue+(e.deltaY<0?10:-10);if(next===zoomValue)return;setZoom(next);requestAnimationFrame(()=>{const imageRect=zoomImage.getBoundingClientRect(),rect=zoomStage.getBoundingClientRect(),contentLeft=imageRect.left-rect.left+zoomStage.scrollLeft,contentTop=imageRect.top-rect.top+zoomStage.scrollTop;zoomStage.scrollLeft=contentLeft+fx*imageRect.width-px;zoomStage.scrollTop=contentTop+fy*imageRect.height-py})},{passive:false});
+let panStart=null;
+zoomStage.addEventListener('pointerdown',e=>{if(e.pointerType!=='mouse'||e.button!==0||e.target!==zoomImage)return;panStart={x:e.clientX,y:e.clientY,left:zoomStage.scrollLeft,top:zoomStage.scrollTop};zoomStage.classList.add('dragging');zoomStage.setPointerCapture(e.pointerId);e.preventDefault()});
+zoomStage.addEventListener('pointermove',e=>{if(!panStart)return;zoomStage.scrollLeft=panStart.left-(e.clientX-panStart.x);zoomStage.scrollTop=panStart.top-(e.clientY-panStart.y)});
+function endPan(){panStart=null;zoomStage.classList.remove('dragging')}
+zoomStage.addEventListener('pointerup',endPan);zoomStage.addEventListener('pointercancel',endPan);
+
 $('attachmentPages').addEventListener('click',e=>{const image=e.target.closest('.attachment-page img');if(image)openAttachmentZoom(image)});
 $('zoomRange').addEventListener('input',e=>setZoom(Number(e.target.value)));
 $('zoomIn').addEventListener('click',()=>setZoom(zoomValue+20));$('zoomOut').addEventListener('click',()=>setZoom(zoomValue-20));$('zoomReset').addEventListener('click',()=>setZoom(100));
