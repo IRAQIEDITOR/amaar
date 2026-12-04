@@ -40,9 +40,9 @@ async function showAttachmentPages(blob,student){
   if(current!==student)return;
   const pageCanvas=await getPageCanvas(pageNumber);
   if(current!==student)return;
-  const sx=pageCanvas.width/pageW,sy=pageCanvas.height/pageH,crop=document.createElement('canvas');
-  crop.width=Math.max(1,Math.round(width*sx));crop.height=Math.max(1,Math.round(height*sy));
-  crop.getContext('2d').drawImage(pageCanvas,x*sx,y*sy,width*sx,height*sy,0,0,crop.width,crop.height);
+  const sx=pageCanvas.width/pageW,sy=pageCanvas.height/pageH,bleed=.9*ppm,crop=document.createElement('canvas'),cropX=x-bleed,cropY=y-bleed,cropW=width+2*bleed,cropH=height+2*bleed;
+  crop.width=Math.max(1,Math.round(cropW*sx));crop.height=Math.max(1,Math.round(cropH*sy));
+  crop.getContext('2d').drawImage(pageCanvas,cropX*sx,cropY*sy,cropW*sx,cropH*sy,0,0,crop.width,crop.height);
   const figure=document.createElement('figure'),image=document.createElement('img'),caption=document.createElement('figcaption');
   figure.className='attachment-page';figure.dataset.kind=kind;image.src=crop.toDataURL('image/jpeg',.94);image.alt=title;
   caption.textContent=title;figure.append(image,caption);box.appendChild(figure);
@@ -52,8 +52,9 @@ async function showAttachmentPages(blob,student){
   const cardH=(person.type==='national'?56:100)*ppm;
   if(y+cardH>bottom){pageNumber++;y=margin}
   const left=(pageW-(cardW*2+gap))/2;
-  await addCardPreview(pageNumber,left+cardW+gap,y,cardW,cardH,`هوية ${person.title} - الوجه`);
-  await addCardPreview(pageNumber,left,y,cardW,cardH,`هوية ${person.title} - الظهر`);
+  const size=person.type==='national'?'8.7 × 5.6 سم':'8.7 × 10 سم';
+  await addCardPreview(pageNumber,left+cardW+gap,y,cardW,cardH,`هوية ${person.title} - الوجه (${size})`);
+  await addCardPreview(pageNumber,left,y,cardW,cardH,`هوية ${person.title} - الظهر (${size})`);
   y+=cardH+5*ppm;
  }
  let deathPage=pageNumber+1;
@@ -62,7 +63,7 @@ async function showAttachmentPages(blob,student){
    if(current!==student)return;
    const canvas=await getPageCanvas(deathPage++),figure=document.createElement('figure'),image=document.createElement('img'),caption=document.createElement('figcaption');
    figure.className='attachment-page';figure.dataset.kind='certificate';image.src=canvas.toDataURL('image/jpeg',.94);image.alt=`شهادة وفاة ${who}`;
-   caption.textContent=`شهادة وفاة ${who}`;figure.append(image,caption);box.appendChild(figure);
+   caption.textContent=`شهادة وفاة ${who} (A4)`;figure.append(image,caption);box.appendChild(figure);
   }
  }
  pageCache.clear();
