@@ -114,7 +114,11 @@ function requireSameOrigin(request) {
   return !origin || origin === new URL(request.url).origin;
 }
 async function getRecord(env, code) {
-  return env.DB.prepare('SELECT code, values_json, labels_json, pdf_key, created_at, updated_at, edited_by, edit_count FROM applications WHERE code = ?')
+  return env.DB.prepare('SELECT code, values_json, labels_json, pdf_key, created_at, updated_at, edited_by, edit_count, restored_from_archive FROM applications WHERE code = ?')
+    .bind(code).first();
+}
+async function getArchivedRecord(env, code) {
+  return env.DB.prepare('SELECT code, values_json, labels_json, created_at, updated_at, edited_by, edit_count, archived_at FROM archived_applications WHERE code = ?')
     .bind(code).first();
 }
 function normalizeStudentPhone(value) {
@@ -469,14 +473,18 @@ export async function onRequest(context) {
       if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
       if (!await submissionsArePaused(env)) return json({ error: 'أوقف استقبال التقديم أولاً قبل تصفير الدفعة.' }, 409);
       try {
-        const { results = [] } = await env.DB.prepare('SELECT code, values_json, pdf_key FROM applications').all();
-        if (!results.length) return json({ ok: true, deleted: 0 });
+        const { results = [] } = await env.DB.prepare('SELECT code, values_json, labels_json, pdf_key, created_at, updated_at, edited_by, edit_count FROM applications').all();
+        if (!results.length) return json({ ok: true, deleted: 0, archived: 0 });
         await rememberDeletedIdentifiers(env, results.map(row => JSON.parse(row.values_json || '{}')));
+        const archivedAt = now();
+        const archiveStatements = results.map(row => env.DB.prepare(`INSERT OR REPLACE INTO archived_applications(code, values_json, labels_json, created_at, updated_at, edited_by, edit_count, archived_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(row.code, row.values_json, row.labels_json, row.created_at, row.updated_at, row.edited_by, row.edit_count, archivedAt));
+        for (let i = 0; i < archiveStatements.length; i += 400) await env.DB.batch(archiveStatements.slice(i, i + 400));
         const objects = results.flatMap(row => [row.pdf_key, `applications/${row.code}-portrait`]).filter(Boolean);
         for (let i = 0; i < objects.length; i += 1000) await storageDelete(env, objects.slice(i, i + 1000));
         await env.DB.prepare('DELETE FROM applications').run();
         await env.DB.prepare('DELETE FROM rate_limits WHERE bucket = ? AND window_start = ?').bind(STORAGE_RESERVATION_BUCKET, SYSTEM_SETTING_WINDOW).run();
-        return json({ ok: true, deleted: results.length });
+        return json({ ok: true, deleted: results.length, archived: results.length });
       } catch (error) { return json({ error: error.message || 'تعذر حذف دفعة الطلاب.' }, 502); }
     }
     if (request.method === 'GET' && action === 'storage-status') {
@@ -512,10 +520,10 @@ export async function onRequest(context) {
     }
     if (action === 'students' && request.method === 'GET') {
       const q = (url.searchParams.get('q') || '').trim().toLowerCase();
-      const { results = [] } = await env.DB.prepare('SELECT code, values_json, labels_json, created_at, updated_at, edited_by, edit_count FROM applications ORDER BY created_at DESC LIMIT 5000').all();
+      const { results = [] } = await env.DB.prepare('SELECT code, values_json, labels_json, created_at, updated_at, edited_by, edit_count, restored_from_archive FROM applications ORDER BY created_at DESC LIMIT 5000').all();
       const rows = results.map(row => {
         const values = JSON.parse(row.values_json);
-        return { code: row.code, values, labels: JSON.parse(row.labels_json), createdAt: row.created_at, updatedAt: row.updated_at, editedBy: row.edited_by, editCount: row.edit_count };
+        return { code: row.code, values, labels: JSON.parse(row.labels_json), createdAt: row.created_at, updatedAt: row.updated_at, editedBy: row.edited_by, editCount: row.edit_count, restoredFromArchive: !!row.restored_from_archive };
       }).filter(row => !q || `${row.values.firstName || ''} ${row.values.fatherName || ''} ${row.values.paternalGrandfather || ''} ${row.values.surname || ''} ${row.code}`.toLowerCase().includes(q));
       return json({ students: rows });
     }
@@ -558,7 +566,7 @@ export async function onRequest(context) {
     if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
     if (!await rateLimit(request, env, 'student-photo', 20, 900)) return json({ error: 'محاولات كثيرة. حاول بعد قليل.' }, 429);
     const row = await getRecord(env, code);
-    if (!row || !phoneMatchesStudent(row, url.searchParams.get('phone'))) return json({ error: 'رمز الاستمارة أو رقم الهاتف غير صحيح.' }, 404);
+    if (!row) return json({ error: 'رمز الاستمارة غير صحيح.' }, 404);
     try {
       const asset = await storageDownloadAsset(env, `applications/${code}-portrait`);
       if (!asset) return json({ error: 'الصورة الأصلية غير محفوظة لهذه الاستمارة.' }, 404);
@@ -579,9 +587,12 @@ export async function onRequest(context) {
   }
   if (area === 'student' && request.method === 'GET' && action && codePattern.test(action)) {
     if (!await rateLimit(request, env, 'lookup', 40, 900)) return json({ error: 'محاولات كثيرة. حاول بعد قليل.' }, 429);
-    const row = await getRecord(env, action.toUpperCase());
-    if (!row || !phoneMatchesStudent(row, url.searchParams.get('phone'))) return json({ error: 'رمز الاستمارة أو رقم الهاتف غير صحيح.' }, 404);
-    return json({ code: row.code, values: JSON.parse(row.values_json), labels: JSON.parse(row.labels_json), updatedAt: row.updated_at });
+    const lookupCode = action.toUpperCase();
+    const row = await getRecord(env, lookupCode);
+    if (row) return json({ code: row.code, values: JSON.parse(row.values_json), labels: JSON.parse(row.labels_json), updatedAt: row.updated_at, restoredFromArchive: !!row.restored_from_archive });
+    const archived = await getArchivedRecord(env, lookupCode);
+    if (!archived) return json({ error: 'لم نعثر على استمارة بهذا الرقم.' }, 404);
+    return json({ code: archived.code, values: JSON.parse(archived.values_json), labels: JSON.parse(archived.labels_json), updatedAt: archived.updated_at, archived: true, archivedAt: archived.archived_at });
   }
   if (area === 'student' && action === 'save' && request.method === 'POST') {
     if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
@@ -598,7 +609,7 @@ export async function onRequest(context) {
       if (normalized.error) return json({ error: normalized.error }, 400);
       payload.values = normalized.values;
       if (payload.mode === 'edit') {
-        if (!existing || !phoneMatchesStudent(existing, payload.authPhone)) return json({ error: 'رمز الاستمارة أو رقم الهاتف غير صحيح.' }, 404);
+        if (!existing) return json({ error: 'رمز الاستمارة غير صحيح.' }, 404);
         const conflict = await findIdentifierConflict(env, payload.values, code, JSON.parse(existing.values_json || '{}'));
         if (conflict) return json({ error: conflict }, 409);
         const savedBytes = payload.keepAttachments === true ? await makeAdminPdf(env, existing.pdf_key, bytes) : bytes;
