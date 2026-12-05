@@ -66,7 +66,7 @@
   }
   async function loadSavedPdf(code,phone='') {
     if(!window.pdfjsLib)throw Error('عارض المستندات غير متاح. حدّث الصفحة وحاول مرة أخرى.');
-    const path=mode==='admin-edit'?`admin/pdf/${encodeURIComponent(code)}`:`student/pdf/${encodeURIComponent(code)}?phone=${encodeURIComponent(phone)}`;
+    const path=mode==='admin-edit'?`admin/pdf/${encodeURIComponent(code)}`:`student/pdf/${encodeURIComponent(code)}`;
     const response=await api(path);if(!response.ok){const data=await response.json().catch(()=>({}));throw Error(data.error||'تعذر تحميل ملف الطالب');}
     pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     return await pdfjsLib.getDocument({data:await response.arrayBuffer()}).promise;
@@ -89,7 +89,7 @@
   async function restoreStudentPortrait(code,phone='') {
     if(typeof photoData==='undefined')return false;
     window.emisStudentPortraitFile=null;photoData='';
-    const path=mode==='admin-edit'?`admin/photo/${encodeURIComponent(code)}`:`student/photo/${encodeURIComponent(code)}?phone=${encodeURIComponent(phone)}`;
+    const path=mode==='admin-edit'?`admin/photo/${encodeURIComponent(code)}`:`student/photo/${encodeURIComponent(code)}`;
     try {
       const response=await api(path);
       if(response.ok){
@@ -184,10 +184,10 @@
   async function saveStudent() {
     if(busy)return;const isNewSubmission=mode==='new';if(isNewSubmission)showSubmissionLoading();busy=true;const button=document.getElementById('cloudSaveButton');if(button)button.disabled=true;
     try {
-      const keepAttachments=mode==='student-edit'&&savedAttachmentsAvailable&&!window.emisAttachmentsChanged;const pdf=await renderPdf(keepAttachments),data=await postPdf('student/save',{code:appCode,mode:mode==='student-edit'?'edit':'create',authPhone:mode==='student-edit'?editPhone:'',keepAttachments,visitorId:mode==='new'?submissionVisitorId():undefined,...serialize()},pdf);await window.emisClearLocalDraft?.();window.emisStudentPortraitFile=null;
+      const keepAttachments=mode==='student-edit'&&savedAttachmentsAvailable&&!window.emisAttachmentsChanged;const pdf=await renderPdf(keepAttachments),data=await postPdf('student/save',{code:appCode,mode:mode==='student-edit'?'edit':mode==='archive-edit'?'restore':'create',authPhone:mode==='student-edit'?editPhone:'',keepAttachments,visitorId:mode==='new'?submissionVisitorId():undefined,...serialize()},pdf);await window.emisClearLocalDraft?.();window.emisStudentPortraitFile=null;
       mode='student-edit';appCode=data.code;editPhone=serialize().values.phone||editPhone;savedAttachmentsAvailable=true;window.emisSavedAttachmentsAvailable=true;window.emisAttachmentsChanged=false;window.emisNewAttachmentIds={};document.getElementById('serialNumber').textContent=appCode;
-      status(`تم الحفظ. رمز الاستمارة ${appCode}؛ احتفظ به إذا احتجت التعديل لاحقاً.`);
-      if(isNewSubmission){hideSubmissionLoading();try{localStorage.setItem(submissionCooldownKey,String(Date.now()+submissionCooldownMs))}catch(e){}if(button)button.hidden=true;const pdfUrl='/api/student/pdf/'+encodeURIComponent(appCode)+'?phone='+encodeURIComponent(editPhone);showSubmissionSuccess(pdfUrl)}else saveButton('حفظ التعديلات',saveStudent);
+      status(data.restoredFromArchive?`تم تحديث استمارة الدفعة السابقة. رمزها ${appCode}، وظهرت عند الأدمن كمعدّلة.`:`تم الحفظ. رمز الاستمارة ${appCode}؛ احتفظ به إذا احتجت التعديل لاحقاً.`);
+      if(isNewSubmission){hideSubmissionLoading();try{localStorage.setItem(submissionCooldownKey,String(Date.now()+submissionCooldownMs))}catch(e){}if(button)button.hidden=true;const pdfUrl='/api/student/pdf/'+encodeURIComponent(appCode);showSubmissionSuccess(pdfUrl)}else saveButton('حفظ التعديلات',saveStudent);
     } catch(e) {hideSubmissionLoading();status(`${e.message} اضغط إعادة المحاولة لحفظها.`,true);saveButton('إعادة المحاولة',saveStudent);if(e.waitSeconds>0){const until=Date.now()+e.waitSeconds*1000;try{localStorage.setItem(submissionCooldownKey,String(until))}catch(err){}showCooldownUntil(until)}}
     finally {hideSubmissionLoading();busy=false;if(button)button.disabled=false;}
   }
@@ -202,35 +202,43 @@
   function addStudentEditBox() {
     const intro=document.querySelector('#formView .intro');if(!intro)return;
     const box=document.createElement('section');box.className='card';box.style.cssText='margin-bottom:16px;padding:14px 18px';
-    box.innerHTML='<div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap"><strong style="color:#084e49">تعديل استمارة سابقة</strong><button id="showEditSearch" type="button" class="btn secondary">بحث برمز الاستمارة</button><div id="editSearchBox" hidden style="display:flex;gap:7px;flex:1;min-width:220px"><input id="editCode" maxlength="7" placeholder="رمز من 7 أحرف وأرقام" autocomplete="off" style="height:40px;border:1px solid #cbd9d6;border-radius:8px;padding:6px 10px;font:inherit;min-width:0;flex:1"><input id="editPhone" type="tel" inputmode="numeric" autocomplete="tel" maxlength="11" pattern="07[78][0-9]{8}" placeholder="رقم الهاتف المسجل (11 رقمًا)" style="height:40px;border:1px solid #cbd9d6;border-radius:8px;padding:6px 10px;font:inherit;min-width:0;flex:1"><button id="findEdit" type="button" class="btn primary">بحث</button></div></div><p id="editMessage" style="margin:5px 0 0;font-size:12px;color:#687776"></p><button id="showSavedAttachments" type="button" class="btn secondary" hidden style="margin-top:8px">عرض صور المستمسكات المحفوظة</button>';
+    box.innerHTML='<div style="display:flex;align-items:center;gap:9px;flex-wrap:wrap"><strong style="color:#084e49">تعديل استمارة سابقة</strong><button id="showEditSearch" type="button" class="btn secondary">بحث برقم الاستمارة</button><div id="editSearchBox" hidden style="display:flex;gap:7px;flex:1;min-width:220px"><input id="editCode" maxlength="7" placeholder="رقم الاستمارة من 7 أحرف وأرقام" autocomplete="off" style="height:40px;border:1px solid #cbd9d6;border-radius:8px;padding:6px 10px;font:inherit;min-width:0;flex:1"><button id="findEdit" type="button" class="btn primary">بحث</button></div></div><p id="editMessage" style="margin:5px 0 0;font-size:12px;color:#687776"></p><button id="showSavedAttachments" type="button" class="btn secondary" hidden style="margin-top:8px">عرض صور المستمسكات المحفوظة</button>';
     intro.after(box);
     box.querySelector('#showEditSearch').onclick=()=>{box.querySelector('#editSearchBox').hidden=false;box.querySelector('#editCode').focus();};
-    const editPhoneInput=box.querySelector('#editPhone');editPhoneInput.addEventListener('input',()=>{const ascii=editPhoneInput.value.replace(/[٠-٩۰-۹]/g,d=>String.fromCharCode(d.charCodeAt(0)-(d.charCodeAt(0)>=0x06f0?0x06f0:0x0660)+48)).replace(/\D/g,'').slice(0,11);if(editPhoneInput.value!==ascii)editPhoneInput.value=ascii;});
     box.querySelector('#showSavedAttachments').onclick=()=>{
       const view=document.getElementById('attachmentsView');
       cloudForm.style.display='none';view.hidden=false;view.style.display='block';
       view.scrollIntoView({behavior:'smooth',block:'start'});
     };
     box.querySelector('#findEdit').onclick=async()=>{
-      const code=box.querySelector('#editCode').value.replace(/[\s-]/g,'').toUpperCase(),phoneRaw=box.querySelector('#editPhone').value.replace(/[٠-٩۰-۹]/g,d=>String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(d)%10)),phone=phoneRaw.replace(/\D/g,''),msg=box.querySelector('#editMessage'),savedButton=box.querySelector('#showSavedAttachments');
+      const code=box.querySelector('#editCode').value.replace(/[\s-]/g,'').toUpperCase(),msg=box.querySelector('#editMessage'),savedButton=box.querySelector('#showSavedAttachments');
       savedButton.hidden=true;
-      if(!/^[A-Z0-9]{7}$/.test(code)){msg.textContent='رمز الاستمارة يتكون من سبعة أحرف وأرقام.';msg.style.color='#a93630';return;}
-      if(!/^07[78]\d{8}$/.test(phone)){msg.textContent='اكتب رقم الهاتف المسجل، ويبدأ بـ 077 أو 078.';msg.style.color='#a93630';return;}
+      if(!/^[A-Z0-9]{7}$/.test(code)){msg.textContent='رقم الاستمارة يتكون من سبعة أحرف وأرقام.';msg.style.color='#a93630';return;}
       msg.textContent='جارٍ البحث…';
       try{
-        const r=await api(`student/${code}?phone=${encodeURIComponent(phone)}`),d=await r.json();if(!r.ok)throw Error(d.error||'رمز الاستمارة أو رقم الهاتف غير صحيح.');
-        window.emisDraftDisable?.();appCode=code;editPhone=phone;mode='student-edit';photoData='';window.emisStudentPortraitFile=null;fill(d.values);
+        const r=await api(`student/${code}`),d=await r.json();if(!r.ok)throw Error(d.error||'لم نعثر على استمارة بهذا الرقم.');
+        window.emisDraftDisable?.();appCode=code;editPhone=String(d.values?.phone||'');mode=d.archived?'archive-edit':'student-edit';photoData='';window.emisStudentPortraitFile=null;fill(d.values);
         let savedPdf=null,portraitRestored=false,hasSavedAttachments=false,pdfError='';
-        try{
-          savedPdf=await loadSavedPdf(code,phone);
-          portraitRestored=await restoreStudentPortrait(code,phone);
-          hasSavedAttachments=await restoreStudentAttachments(savedPdf);
-        }catch(e){pdfError=e.message||'تعذر تحميل المرفقات المحفوظة.';}
-        savedAttachmentsAvailable=!!savedPdf&&savedPdf.numPages>1;window.emisSavedAttachmentsAvailable=savedAttachmentsAvailable;window.emisAttachmentsChanged=false;window.emisNewAttachmentIds={};
-        document.getElementById('savedAttachmentsNote').hidden=!savedAttachmentsAvailable;
-        savedButton.hidden=!hasSavedAttachments;
-        msg.textContent=hasSavedAttachments?(portraitRestored?'عُثر على الاستمارة. عُبئت البيانات ورقم الهوية والصورة والمستمسكات. افتح المرفقات من الزر لعرضها وتعديلها.':'عُثر على البيانات والمستمسكات، لكن الصورة الأصلية غير محفوظة. أعد إرفاق صورة الطالب قبل الحفظ.') :pdfError?(`عُبئت بيانات الاستمارة، لكن تعذر تحميل الصورة والمستمسكات: ${pdfError}`):'عُثر على بيانات الاستمارة، ولم توجد صفحات مستمسكات محفوظة في الملف.';
-        msg.style.color=hasSavedAttachments||!pdfError?'#0b655d':'#a93630';
+        if(d.archived){
+          for(const key of Object.keys(attachmentData))delete attachmentData[key];
+          for(const key of Object.keys(attachmentPreviewData))delete attachmentPreviewData[key];
+          drawAttachmentCards();
+          const preview=document.getElementById('photoPreview');if(preview){preview.textContent='أعد إرفاق صورة الطالب من جديد.';preview.classList.add('photo-required')}
+          savedAttachmentsAvailable=false;window.emisSavedAttachmentsAvailable=false;window.emisAttachmentsChanged=true;window.emisNewAttachmentIds={};
+          document.getElementById('savedAttachmentsNote').hidden=true;savedButton.hidden=true;
+          msg.textContent='هذه استمارة من دفعة سابقة. عُبئت معلومات الطالب ورقم الاستمارة؛ أعد إرفاق صورة الطالب وجميع المستمسكات ثم احفظ التعديل بنفس الرقم.';
+          msg.style.color='#795515';
+        }else{
+          try{
+            savedPdf=await loadSavedPdf(code);
+            portraitRestored=await restoreStudentPortrait(code);
+            hasSavedAttachments=await restoreStudentAttachments(savedPdf);
+          }catch(e){pdfError=e.message||'تعذر تحميل المرفقات المحفوظة.';}
+          savedAttachmentsAvailable=!!savedPdf&&savedPdf.numPages>1;window.emisSavedAttachmentsAvailable=savedAttachmentsAvailable;window.emisAttachmentsChanged=false;window.emisNewAttachmentIds={};
+          document.getElementById('savedAttachmentsNote').hidden=!savedAttachmentsAvailable;savedButton.hidden=!hasSavedAttachments;
+          msg.textContent=hasSavedAttachments?(portraitRestored?'عُثر على الاستمارة. عُبئت البيانات ورقم الهوية والصورة والمستمسكات. افتح المرفقات من الزر لعرضها وتعديلها.':'عُثر على البيانات والمستمسكات، لكن الصورة الأصلية غير محفوظة. أعد إرفاق صورة الطالب قبل الحفظ.') :pdfError?(`عُبئت بيانات الاستمارة، لكن تعذر تحميل الصورة والمستمسكات: ${pdfError}`):'عُثر على بيانات الاستمارة، ولم توجد صفحات مستمسكات محفوظة في الملف.';
+          msg.style.color=hasSavedAttachments||!pdfError?'#0b655d':'#a93630';
+        }
       }catch(e){msg.textContent=e.message;msg.style.color='#a93630';}
     };
   }
