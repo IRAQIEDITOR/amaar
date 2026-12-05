@@ -76,7 +76,7 @@
         const blob=await response.blob();
         photoData=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('تعذر قراءة الصورة المحفوظة.'));reader.readAsDataURL(blob)});
         window.emisStudentPortraitFile=blob;
-        const preview=document.getElementById('photoPreview');if(preview)preview.innerHTML=`<img alt="صورة الطالب" src="${photoData}" style="width:100%;height:100%;object-fit:cover">`;
+        const preview=document.getElementById('photoPreview');if(preview){preview.innerHTML=`<img alt="صورة الطالب" src="${photoData}" style="width:100%;height:100%;object-fit:cover">`;preview.classList.remove('photo-required')}
         return true;
       }
     } catch {}
