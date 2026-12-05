@@ -139,7 +139,7 @@
   async function saveStudent() {
     if(busy)return;busy=true;const button=document.getElementById('cloudSaveButton');if(button)button.disabled=true;
     try {
-      const keepAttachments=mode==='student-edit'&&savedAttachmentsAvailable&&!window.emisAttachmentsChanged;const pdf=await renderPdf(keepAttachments),data=await postPdf('student/save',{code:appCode,mode:mode==='student-edit'?'edit':'create',authPhone:mode==='student-edit'?editPhone:'',keepAttachments,visitorId:mode==='new'?submissionVisitorId():undefined,...serialize()},pdf);
+      const keepAttachments=mode==='student-edit'&&savedAttachmentsAvailable&&!window.emisAttachmentsChanged;const pdf=await renderPdf(keepAttachments),data=await postPdf('student/save',{code:appCode,mode:mode==='student-edit'?'edit':'create',authPhone:mode==='student-edit'?editPhone:'',keepAttachments,visitorId:mode==='new'?submissionVisitorId():undefined,...serialize()},pdf);await window.emisClearLocalDraft?.();
       mode='student-edit';appCode=data.code;editPhone=serialize().values.phone||editPhone;savedAttachmentsAvailable=true;window.emisSavedAttachmentsAvailable=true;window.emisAttachmentsChanged=false;window.emisNewAttachmentIds={};document.getElementById('serialNumber').textContent=appCode;
       status(`تم الحفظ. رمز الاستمارة ${appCode}؛ احتفظ به إذا احتجت التعديل لاحقاً.`);saveButton('حفظ التعديلات',saveStudent);
     } catch(e) {status(`${e.message} اضغط إعادة المحاولة لحفظها.`,true);saveButton('إعادة المحاولة',saveStudent);}
@@ -173,7 +173,7 @@
       msg.textContent='جارٍ البحث…';
       try{
         const r=await api(`student/${code}?phone=${encodeURIComponent(phone)}`),d=await r.json();if(!r.ok)throw Error(d.error||'رمز الاستمارة أو رقم الهاتف غير صحيح.');
-        appCode=code;editPhone=phone;mode='student-edit';fill(d.values);
+        window.emisDraftDisable?.();appCode=code;editPhone=phone;mode='student-edit';fill(d.values);
         let savedPdf=null,portraitRestored=false,hasSavedAttachments=false,pdfError='';
         try{
           savedPdf=await loadSavedPdf(code,phone);
@@ -189,7 +189,7 @@
     };
   }
   async function enterAdminEdit(code) {
-    mode='admin-edit';appCode=code;
+    window.emisDraftDisable?.();mode='admin-edit';appCode=code;
     try {
       const r=await api(`admin/student/${encodeURIComponent(code)}`),d=await r.json();if(!r.ok)throw Error(d.error||'تعذر فتح الاستمارة');fill(d.values);const savedPdf=await loadSavedPdf(code);await restoreStudentPortrait(savedPdf).catch(()=>{});await restoreStudentAttachments(savedPdf).catch(()=>{});
       const note=document.createElement('div');note.className='card';note.style.cssText='margin:0 auto 14px;max-width:1120px;color:#795515';note.textContent=`تعديل إداري للاستمار ة ${code}. لا تحتاج لإعادة رفع المستمسكات.`;document.querySelector('.intro').after(note);
