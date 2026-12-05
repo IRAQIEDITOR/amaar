@@ -66,8 +66,21 @@
     pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     return await pdfjsLib.getDocument({data:await response.arrayBuffer()}).promise;
   }
-  async function restoreStudentPortrait(pdf) {
-    if(!pdf||typeof photoData==='undefined')return;
+  async function restoreStudentPortrait(pdf,code,phone='') {
+    if(typeof photoData==='undefined')return false;
+    window.emisStudentPortraitFile=null;
+    const path=mode==='admin-edit'?`admin/photo/${encodeURIComponent(code)}`:`student/photo/${encodeURIComponent(code)}?phone=${encodeURIComponent(phone)}`;
+    try {
+      const response=await api(path);
+      if(response.ok){
+        const blob=await response.blob();
+        photoData=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('تعذر قراءة الصورة المحفوظة.'));reader.readAsDataURL(blob)});
+        window.emisStudentPortraitFile=blob;
+        const preview=document.getElementById('photoPreview');if(preview)preview.innerHTML=`<img alt="صورة الطالب" src="${photoData}" style="width:100%;height:100%;object-fit:cover">`;
+        return true;
+      }
+    } catch {}
+    if(!pdf)return false;
     const page=await pdf.getPage(1),viewport=page.getViewport({scale:3}),canvas=document.createElement('canvas');
     canvas.width=Math.ceil(viewport.width);canvas.height=Math.ceil(viewport.height);
     await page.render({canvasContext:canvas.getContext('2d'),viewport}).promise;
@@ -75,6 +88,7 @@
     portrait.getContext('2d').drawImage(canvas,45*sx,38*sy,110*sx,134*sy,0,0,portrait.width,portrait.height);
     photoData=portrait.toDataURL('image/jpeg',.94);
     const preview=document.getElementById('photoPreview');if(preview)preview.innerHTML=`<img alt="صورة الطالب" src="${photoData}" style="width:100%;height:100%;object-fit:cover">`;
+    return true;
   }
   async function restoreStudentAttachments(pdf) {
     if(!pdf||pdf.numPages<2)return false;
@@ -192,11 +206,11 @@
       msg.textContent='جارٍ البحث…';
       try{
         const r=await api(`student/${code}?phone=${encodeURIComponent(phone)}`),d=await r.json();if(!r.ok)throw Error(d.error||'رمز الاستمارة أو رقم الهاتف غير صحيح.');
-        window.emisDraftDisable?.();appCode=code;editPhone=phone;mode='student-edit';fill(d.values);
+        window.emisDraftDisable?.();appCode=code;editPhone=phone;mode='student-edit';photoData='';window.emisStudentPortraitFile=null;fill(d.values);
         let savedPdf=null,portraitRestored=false,hasSavedAttachments=false,pdfError='';
         try{
           savedPdf=await loadSavedPdf(code,phone);
-          await restoreStudentPortrait(savedPdf);portraitRestored=!!photoData;
+          await restoreStudentPortrait(savedPdf,code,phone);portraitRestored=!!photoData;
           hasSavedAttachments=await restoreStudentAttachments(savedPdf);
         }catch(e){pdfError=e.message||'تعذر تحميل المرفقات المحفوظة.';}
         savedAttachmentsAvailable=!!savedPdf&&savedPdf.numPages>1;window.emisSavedAttachmentsAvailable=savedAttachmentsAvailable;window.emisAttachmentsChanged=false;window.emisNewAttachmentIds={};
@@ -210,7 +224,7 @@
   async function enterAdminEdit(code) {
     window.emisDraftDisable?.();mode='admin-edit';appCode=code;
     try {
-      const r=await api(`admin/student/${encodeURIComponent(code)}`),d=await r.json();if(!r.ok)throw Error(d.error||'تعذر فتح الاستمارة');fill(d.values);const savedPdf=await loadSavedPdf(code);await restoreStudentPortrait(savedPdf).catch(()=>{});await restoreStudentAttachments(savedPdf).catch(()=>{});
+      const r=await api(`admin/student/${encodeURIComponent(code)}`),d=await r.json();if(!r.ok)throw Error(d.error||'تعذر فتح الاستمارة');fill(d.values);const savedPdf=await loadSavedPdf(code);await restoreStudentPortrait(savedPdf,code,'').catch(()=>{});await restoreStudentAttachments(savedPdf).catch(()=>{});
       const note=document.createElement('div');note.className='card';note.style.cssText='margin:0 auto 14px;max-width:1120px;color:#795515';note.textContent=`تعديل إداري للاستمار ة ${code}. لا تحتاج لإعادة رفع المستمسكات.`;document.querySelector('.intro').after(note);
       cloudForm.addEventListener('submit',e=>{e.preventDefault();e.stopImmediatePropagation();document.getElementById('errorBox').classList.remove('show');const missing=[];for(const el of cloudForm.querySelectorAll('[required]')){if(el.type==='radio'){if(!cloudForm.querySelector(`input[name="${el.name}"]:checked`)&&!missing.some(x=>x.type==='radio'&&x.name===el.name))missing.push(el)}else if(!el.value.trim()||!el.checkValidity())missing.push(el)}if(missing.length){const first=missing[0];first.scrollIntoView({behavior:'smooth',block:'center'});if(first.type!=='radio')first.focus({preventScroll:true});status('أكمل الخانات المطلوبة والمحددة قبل حفظ التعديل.',true);return}buildPrint();showResult();saveButton('حفظ تعديل الأدمن',saveAdmin);status('عدّل الحقول ثم احفظ؛ سيبقى ملف المستمسكات السابق مرفقاً.');},true);
       cloudForm.querySelector('[type="submit"]').textContent='التالي';
