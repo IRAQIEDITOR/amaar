@@ -66,6 +66,21 @@
     pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
     return await pdfjsLib.getDocument({data:await response.arrayBuffer()}).promise;
   }
+  async function normalizePortraitCrop(blob) {
+    const url=URL.createObjectURL(blob);
+    try {
+      const image=await new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>resolve(img);img.onerror=()=>reject(new Error('تعذر فتح الصورة المحفوظة.'));img.src=url});
+      const targetRatio=4/5,sourceRatio=image.naturalWidth/image.naturalHeight;
+      if(Math.abs(sourceRatio-targetRatio)<.005)return blob;
+      let sx=0,sy=0,sw=image.naturalWidth,sh=image.naturalHeight;
+      if(sourceRatio>targetRatio){sw=Math.round(sh*targetRatio);sx=Math.round((image.naturalWidth-sw)/2)}
+      else{sh=Math.round(sw/targetRatio);sy=Math.round((image.naturalHeight-sh)/2)}
+      const scale=Math.min(1,3000/Math.max(sw,sh)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(sw*scale));canvas.height=Math.max(1,Math.round(sh*scale));
+      canvas.getContext('2d').drawImage(image,sx,sy,sw,sh,0,0,canvas.width,canvas.height);
+      for(const quality of [.94,.90,.86,.82]){const cropped=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));if(cropped&&cropped.size<=1024*1024)return cropped}
+      return await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.78));
+    } finally {URL.revokeObjectURL(url)}
+  }
   async function restoreStudentPortrait(code,phone='') {
     if(typeof photoData==='undefined')return false;
     window.emisStudentPortraitFile=null;photoData='';
@@ -73,7 +88,7 @@
     try {
       const response=await api(path);
       if(response.ok){
-        const blob=await response.blob();
+        const blob=await normalizePortraitCrop(await response.blob());
         photoData=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(reader.result);reader.onerror=()=>reject(new Error('تعذر قراءة الصورة المحفوظة.'));reader.readAsDataURL(blob)});
         window.emisStudentPortraitFile=blob;
         const preview=document.getElementById('photoPreview');if(preview){preview.innerHTML=`<img alt="صورة الطالب" src="${photoData}" style="width:100%;height:100%;object-fit:cover">`;preview.classList.remove('photo-required')}
