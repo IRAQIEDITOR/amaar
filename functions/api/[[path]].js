@@ -382,6 +382,7 @@ export async function onRequest(context) {
     }
     if (action === 'delete-all' && request.method === 'DELETE') {
       if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
+      if (!await submissionsArePaused(env)) return json({ error: 'أوقف استقبال التقديم أولاً قبل تصفير الدفعة.' }, 409);
       try {
         const { results = [] } = await env.DB.prepare('SELECT code, values_json, pdf_key FROM applications').all();
         if (!results.length) return json({ ok: true, deleted: 0 });
