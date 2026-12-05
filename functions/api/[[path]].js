@@ -526,6 +526,7 @@ export async function onRequest(context) {
         ? (await env.DB.prepare('SELECT code, values_json, labels_json, pdf_key, created_at, updated_at, edited_by, edit_count FROM applications ORDER BY updated_at DESC LIMIT 10000').all()).results || []
         : (await env.DB.prepare('SELECT code, values_json, labels_json, pdf_key, created_at, updated_at, edited_by, edit_count FROM applications WHERE pdf_key <> ? ORDER BY updated_at DESC LIMIT 5000').bind(ARCHIVED_PDF_KEY).all()).results || [];
       const totalRow = allRecords ? await env.DB.prepare('SELECT COUNT(*) AS total FROM applications').first() : null;
+      const activeCountRow = allRecords ? null : await env.DB.prepare('SELECT COUNT(*) AS total FROM applications WHERE pdf_key <> ?').bind(ARCHIVED_PDF_KEY).first();
       const rows = results.map(row => {
         const values = JSON.parse(row.values_json);
         return {
@@ -534,7 +535,9 @@ export async function onRequest(context) {
           restoredFromArchive: !!values.__restoredFromArchive, hasFiles: row.pdf_key !== ARCHIVED_PDF_KEY
         };
       }).filter(row => !q || `${row.values.firstName || ''} ${row.values.fatherName || ''} ${row.values.paternalGrandfather || ''} ${row.values.surname || ''} ${row.code}`.toLowerCase().includes(q));
-      return json(allRecords ? { students: rows, totalCount: Number(totalRow?.total || 0) } : { students: rows });
+      return json(allRecords
+        ? { students: rows, totalCount: Number(totalRow?.total || 0) }
+        : { students: rows, activeCount: Number(activeCountRow?.total || 0) });
     }
     if (action === 'student' && request.method === 'GET' && codePattern.test(code)) {
       const row = await getRecord(env, code);
