@@ -73,6 +73,31 @@ async function secureEqual(a, b) {
   for (let i = 0; i < aa.length; i++) mismatch |= aa[i] ^ bb[i];
   return mismatch === 0;
 }
+const SYSTEM_SETTING_WINDOW = 2147483647;
+const SUBMISSION_PAUSE_BUCKET = 'system:submission-paused';
+async function submissionsArePaused(env) {
+  const row = await env.DB.prepare('SELECT hits FROM rate_limits WHERE bucket = ? AND window_start = ?').bind(SUBMISSION_PAUSE_BUCKET, SYSTEM_SETTING_WINDOW).first();
+  return Number(row?.hits || 0) === 1;
+}
+async function setSubmissionsPaused(env, paused) {
+  await env.DB.prepare('INSERT INTO rate_limits(bucket, window_start, hits) VALUES (?, ?, ?) ON CONFLICT(bucket, window_start) DO UPDATE SET hits = excluded.hits')
+    .bind(SUBMISSION_PAUSE_BUCKET, SYSTEM_SETTING_WINDOW, paused ? 1 : 0).run();
+}
+async function identifierFingerprint(env, kind, value) {
+  const normalized = normalizeStudentPhone(value);
+  return normalized ? `dedupe:${kind}:${base64url(await hmac(env.SESSION_SECRET, `${kind}:${normalized}`))}` : '';
+}
+async function rememberDeletedIdentifiers(env, valuesList) {
+  const buckets = new Set();
+  for (const values of valuesList) {
+    const id = await identifierFingerprint(env, 'id', values?.idNumber);
+    const phone = await identifierFingerprint(env, 'phone', values?.phone);
+    if (id) buckets.add(id);
+    if (phone) buckets.add(phone);
+  }
+  const statements = [...buckets].map(bucket => env.DB.prepare('INSERT OR IGNORE INTO rate_limits(bucket, window_start, hits) VALUES (?, ?, 1)').bind(bucket, SYSTEM_SETTING_WINDOW));
+  for (let i = 0; i < statements.length; i += 80) await env.DB.batch(statements.slice(i, i + 80));
+}
 async function rateLimit(request, env, scope, maximum, windowSeconds = 900) {
   const ip = request.headers.get('cf-connecting-ip') || 'unknown';
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${scope}:${ip}`)));
@@ -129,6 +154,12 @@ async function findIdentifierConflict(env, values, exceptCode = '', originalValu
     if (checkId && normalizeStudentPhone(saved.idNumber) === idNumber) return 'رقم الهوية مسجل مسبقًا لطالب آخر.';
     if (checkPhone && normalizeStudentPhone(saved.phone) === phone) return 'رقم الهاتف مسجل مسبقًا. أدخل رقمًا آخر.';
   }
+  const fingerprints = [];
+  if (checkId) fingerprints.push(await identifierFingerprint(env, 'id', idNumber));
+  if (checkPhone) fingerprints.push(await identifierFingerprint(env, 'phone', phone));
+  const remembered = fingerprints.length ? await env.DB.prepare('SELECT bucket FROM rate_limits WHERE window_start = ? AND bucket IN (' + fingerprints.map(() => '?').join(',') + ') LIMIT 1').bind(SYSTEM_SETTING_WINDOW, ...fingerprints).first() : null;
+  if (remembered?.bucket?.startsWith('dedupe:id:')) return 'رقم الهوية مسجل مسبقًا لطالب آخر.';
+  if (remembered?.bucket?.startsWith('dedupe:phone:')) return 'رقم الهاتف مسجل مسبقًا. أدخل رقمًا آخر.';
   return '';
 }
 async function submissionBucket(visitorId) {
@@ -287,6 +318,9 @@ export async function onRequest(context) {
   const code = (parts[2] || '').toUpperCase();
 
   if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: { 'access-control-allow-methods': 'GET,POST,DELETE,OPTIONS', 'access-control-allow-headers': 'content-type' } });
+  if (area === 'public' && action === 'submission-status' && request.method === 'GET') {
+    return json({ paused: await submissionsArePaused(env) });
+  }
 
   if (area === 'admin' && action === 'login' && request.method === 'POST') {
     if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
@@ -338,6 +372,26 @@ export async function onRequest(context) {
     if (sessionValid === null) return json({ error: 'خدمة التحقق من AuthGlass غير متاحة حالياً.' }, 503);
     if (!sessionValid) return json({ error: 'سجّل دخول الأدمن أولاً.' }, 401);
     if (request.method === 'GET' && action === 'me') return json({ ok: true });
+    if (action === 'submission-status' && request.method === 'GET') return json({ paused: await submissionsArePaused(env) });
+    if (action === 'submission-status' && request.method === 'POST') {
+      if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
+      const body = await request.json().catch(() => ({}));
+      if (typeof body.paused !== 'boolean') return json({ error: 'حالة الإيقاف غير صالحة.' }, 400);
+      await setSubmissionsPaused(env, body.paused);
+      return json({ ok: true, paused: body.paused });
+    }
+    if (action === 'delete-all' && request.method === 'DELETE') {
+      if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
+      try {
+        const { results = [] } = await env.DB.prepare('SELECT code, values_json, pdf_key FROM applications').all();
+        if (!results.length) return json({ ok: true, deleted: 0 });
+        await rememberDeletedIdentifiers(env, results.map(row => JSON.parse(row.values_json || '{}')));
+        const objects = results.flatMap(row => [row.pdf_key, `applications/${row.code}-portrait`]).filter(Boolean);
+        for (let i = 0; i < objects.length; i += 1000) await storageDelete(env, objects.slice(i, i + 1000));
+        await env.DB.prepare('DELETE FROM applications').run();
+        return json({ ok: true, deleted: results.length });
+      } catch (error) { return json({ error: error.message || 'تعذر حذف دفعة الطلاب.' }, 502); }
+    }
     if (request.method === 'GET' && action === 'storage-status') {
       const configured = Boolean(env.SUPABASE_URL && env.SUPABASE_SECRET_KEY);
       return json({ configured, bucket: String(env.SUPABASE_BUCKET || 'emis-student-pdfs') });
@@ -358,6 +412,7 @@ export async function onRequest(context) {
       const row = await getRecord(env, code);
       if (!row) return json({ error: 'لم نعثر على استمارة الطالب.' }, 404);
       try {
+        await rememberDeletedIdentifiers(env, [JSON.parse(row.values_json || '{}')]);
         await storageDelete(env, [row.pdf_key, `applications/${code}-portrait`]);
         await env.DB.prepare('DELETE FROM applications WHERE code = ?').bind(code).run();
         return json({ ok: true, code });
@@ -444,6 +499,7 @@ export async function onRequest(context) {
       const code = String(payload.code || '').toUpperCase();
       if (!codePattern.test(code)) return json({ error: 'رمز الاستمارة غير صالح.' }, 400);
       const existing = await getRecord(env, code);
+      if (!existing && await submissionsArePaused(env)) return json({ error: 'التقديم متوقف مؤقتًا من قبل إدارة المدرسة. حاول لاحقًا.' }, 423);
       if (!existing && !portrait) return json({ error: 'صورة الطالب إلزامية. أعد إرفاق الصورة قبل الإرسال.' }, 400);
       const stamp = now();
       const normalized = normalizeStudentValues(payload.values);
