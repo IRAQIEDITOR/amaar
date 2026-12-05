@@ -113,13 +113,17 @@ function requireSameOrigin(request) {
   const origin = request.headers.get('origin');
   return !origin || origin === new URL(request.url).origin;
 }
+const ARCHIVED_PDF_KEY = '__EMIS_ARCHIVED__';
 async function getRecord(env, code) {
-  return env.DB.prepare('SELECT code, values_json, labels_json, pdf_key, created_at, updated_at, edited_by, edit_count, restored_from_archive FROM applications WHERE code = ?')
+  return env.DB.prepare('SELECT code, values_json, labels_json, pdf_key, created_at, updated_at, edited_by, edit_count FROM applications WHERE code = ?')
     .bind(code).first();
 }
 async function getArchivedRecord(env, code) {
-  return env.DB.prepare('SELECT code, values_json, labels_json, created_at, updated_at, edited_by, edit_count, archived_at FROM archived_applications WHERE code = ?')
-    .bind(code).first();
+  const row = await getRecord(env, code);
+  return row?.pdf_key === ARCHIVED_PDF_KEY ? row : null;
+}
+function isArchivedRecord(row) {
+  return row?.pdf_key === ARCHIVED_PDF_KEY;
 }
 function normalizeStudentPhone(value) {
   return String(value || '').replace(/[٠-٩۰-۹]/g, digit => String('٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹'.indexOf(digit) % 10)).replace(/\D/g, '');
@@ -476,13 +480,9 @@ export async function onRequest(context) {
         const { results = [] } = await env.DB.prepare('SELECT code, values_json, labels_json, pdf_key, created_at, updated_at, edited_by, edit_count FROM applications').all();
         if (!results.length) return json({ ok: true, deleted: 0, archived: 0 });
         await rememberDeletedIdentifiers(env, results.map(row => JSON.parse(row.values_json || '{}')));
-        const archivedAt = now();
-        const archiveStatements = results.map(row => env.DB.prepare(`INSERT OR REPLACE INTO archived_applications(code, values_json, labels_json, created_at, updated_at, edited_by, edit_count, archived_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).bind(row.code, row.values_json, row.labels_json, row.created_at, row.updated_at, row.edited_by, row.edit_count, archivedAt));
-        for (let i = 0; i < archiveStatements.length; i += 400) await env.DB.batch(archiveStatements.slice(i, i + 400));
         const objects = results.flatMap(row => [row.pdf_key, `applications/${row.code}-portrait`]).filter(Boolean);
         for (let i = 0; i < objects.length; i += 1000) await storageDelete(env, objects.slice(i, i + 1000));
-        await env.DB.prepare('DELETE FROM applications').run();
+        await env.DB.prepare('UPDATE applications SET pdf_key = ? WHERE pdf_key <> ?').bind(ARCHIVED_PDF_KEY, ARCHIVED_PDF_KEY).run();
         await env.DB.prepare('DELETE FROM rate_limits WHERE bucket = ? AND window_start = ?').bind(STORAGE_RESERVATION_BUCKET, SYSTEM_SETTING_WINDOW).run();
         return json({ ok: true, deleted: results.length, archived: results.length });
       } catch (error) { return json({ error: error.message || 'تعذر حذف دفعة الطلاب.' }, 502); }
@@ -520,10 +520,10 @@ export async function onRequest(context) {
     }
     if (action === 'students' && request.method === 'GET') {
       const q = (url.searchParams.get('q') || '').trim().toLowerCase();
-      const { results = [] } = await env.DB.prepare('SELECT code, values_json, labels_json, created_at, updated_at, edited_by, edit_count, restored_from_archive FROM applications ORDER BY created_at DESC LIMIT 5000').all();
+      const { results = [] } = await env.DB.prepare('SELECT code, values_json, labels_json, created_at, updated_at, edited_by, edit_count FROM applications WHERE pdf_key <> ? ORDER BY created_at DESC LIMIT 5000').bind(ARCHIVED_PDF_KEY).all();
       const rows = results.map(row => {
         const values = JSON.parse(row.values_json);
-        return { code: row.code, values, labels: JSON.parse(row.labels_json), createdAt: row.created_at, updatedAt: row.updated_at, editedBy: row.edited_by, editCount: row.edit_count, restoredFromArchive: !!row.restored_from_archive };
+        return { code: row.code, values, labels: JSON.parse(row.labels_json), createdAt: row.created_at, updatedAt: row.updated_at, editedBy: row.edited_by, editCount: row.edit_count, restoredFromArchive: !!values.__restoredFromArchive };
       }).filter(row => !q || `${row.values.firstName || ''} ${row.values.fatherName || ''} ${row.values.paternalGrandfather || ''} ${row.values.surname || ''} ${row.code}`.toLowerCase().includes(q));
       return json({ students: rows });
     }
@@ -554,8 +554,9 @@ export async function onRequest(context) {
         const fileId = await storageUpload(env, row.pdf_key, pdf, code);
         if (portrait) await storageUploadAsset(env, `applications/${code}-portrait`, portrait.bytes);
         const updated = now();
+        const updatedValues = JSON.parse(row.values_json || '{}').__restoredFromArchive ? { ...payload.values, __restoredFromArchive: true } : (payload.values || {});
         await env.DB.prepare('UPDATE applications SET values_json = ?, labels_json = ?, pdf_key = ?, updated_at = ?, edited_by = ?, edit_count = edit_count + 1 WHERE code = ?')
-          .bind(JSON.stringify(payload.values || {}), JSON.stringify(payload.labels || {}), fileId, updated, 'admin', code).run();
+          .bind(JSON.stringify(updatedValues), JSON.stringify(payload.labels || {}), fileId, updated, 'admin', code).run();
         return json({ ok: true, updatedAt: updated, editedBy: 'admin' });
       } catch (error) { return json({ error: error.message || 'تعذر حفظ تعديل الأدمن.' }, 400); }
     }
@@ -589,10 +590,10 @@ export async function onRequest(context) {
     if (!await rateLimit(request, env, 'lookup', 40, 900)) return json({ error: 'محاولات كثيرة. حاول بعد قليل.' }, 429);
     const lookupCode = action.toUpperCase();
     const row = await getRecord(env, lookupCode);
-    if (row) return json({ code: row.code, values: JSON.parse(row.values_json), labels: JSON.parse(row.labels_json), updatedAt: row.updated_at, restoredFromArchive: !!row.restored_from_archive });
-    const archived = await getArchivedRecord(env, lookupCode);
+    if (row && !isArchivedRecord(row)) return json({ code: row.code, values: JSON.parse(row.values_json), labels: JSON.parse(row.labels_json), updatedAt: row.updated_at, restoredFromArchive: !!JSON.parse(row.values_json || '{}').__restoredFromArchive });
+    const archived = row && isArchivedRecord(row) ? row : await getArchivedRecord(env, lookupCode);
     if (!archived) return json({ error: 'لم نعثر على استمارة بهذا الرقم.' }, 404);
-    return json({ code: archived.code, values: JSON.parse(archived.values_json), labels: JSON.parse(archived.labels_json), updatedAt: archived.updated_at, archived: true, archivedAt: archived.archived_at });
+    return json({ code: archived.code, values: JSON.parse(archived.values_json), labels: JSON.parse(archived.labels_json), updatedAt: archived.updated_at, archived: true });
   }
   if (area === 'student' && action === 'save' && request.method === 'POST') {
     if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
@@ -601,8 +602,9 @@ export async function onRequest(context) {
       const { payload, bytes, portrait } = await readForm(request, Number(env.MAX_PDF_BYTES || 25000000));
       const code = String(payload.code || '').toUpperCase();
       if (!codePattern.test(code)) return json({ error: 'رمز الاستمارة غير صالح.' }, 400);
-      const existing = await getRecord(env, code);
-      const archived = !existing && payload.mode === 'restore' ? await getArchivedRecord(env, code) : null;
+      const record = await getRecord(env, code);
+      const archived = isArchivedRecord(record) ? record : null;
+      const existing = record && !archived ? record : null;
       if (archived && payload.mode !== 'restore') return json({ error: 'هذه الاستمارة محفوظة في دفعة سابقة. ابحث برقمها واختر تعديلها.' }, 409);
       if (payload.mode === 'restore' && !archived) return json({ error: 'لم نعثر على استمارة مؤرشفة بهذا الرقم.' }, 404);
       if (!existing && !archived && await submissionsArePaused(env)) return json({ error: 'التقديم متوقف مؤقتًا من قبل إدارة المدرسة. حاول لاحقًا.' }, 423);
@@ -629,20 +631,13 @@ export async function onRequest(context) {
           try { await storageUploadAsset(env, `applications/${code}-portrait`, portrait.bytes); }
           catch (error) { await storageDelete(env, fileId).catch(() => {}); throw error; }
           const results = await env.DB.batch([
-            env.DB.prepare(`INSERT INTO applications(code, values_json, labels_json, pdf_key, created_at, updated_at, edited_by, edit_count, restored_from_archive)
-              SELECT ?, ?, ?, ?, created_at, ?, 'student', edit_count + 1, 1
-              FROM archived_applications
-              WHERE code = ? AND NOT EXISTS (SELECT 1 FROM applications WHERE code = ?)`)
-              .bind(code, JSON.stringify(payload.values), JSON.stringify(payload.labels || {}), fileId, stamp, code, code),
-            env.DB.prepare('DELETE FROM archived_applications WHERE code = ? AND changes() > 0').bind(code)
+            env.DB.prepare(`UPDATE applications SET values_json = ?, labels_json = ?, pdf_key = ?, updated_at = ?, edited_by = 'student', edit_count = edit_count + 1 WHERE code = ? AND pdf_key = ?`)
+              .bind(JSON.stringify({ ...payload.values, __restoredFromArchive: true }), JSON.stringify(payload.labels || {}), fileId, stamp, code, ARCHIVED_PDF_KEY)
           ]);
           if (Number(results?.[0]?.meta?.changes || 0) !== 1) {
             const current = await getRecord(env, code);
-            if (!current) {
-              await storageDelete(env, [fileId, `applications/${code}-portrait`]).catch(() => {});
-              return json({ error: 'تعذر استعادة الاستمارة المؤرشفة. حاول مرة أخرى.' }, 409);
-            }
-            return json({ error: 'تم استعادة هذه الاستمارة بالفعل. حدّث الصفحة وابحث عنها من جديد.' }, 409);
+            if (!current || isArchivedRecord(current)) await storageDelete(env, [fileId, `applications/${code}-portrait`]).catch(() => {});
+            return json({ error: 'تعذر استعادة الاستمارة المؤرشفة أو تم تحديثها بالفعل. ابحث عنها من جديد.' }, 409);
           }
           return json({ ok: true, code, updatedAt: stamp, editedBy: 'student', restoredFromArchive: true });
         } finally { await releaseStorageReservation(env, reservedBytes).catch(() => {}); }
@@ -654,8 +649,9 @@ export async function onRequest(context) {
         const savedBytes = payload.keepAttachments === true ? await makeAdminPdf(env, existing.pdf_key, bytes) : bytes;
         const fileId = await storageUpload(env, existing.pdf_key, savedBytes, code);
         if (portrait) await storageUploadAsset(env, `applications/${code}-portrait`, portrait.bytes);
+        const updatedValues = JSON.parse(existing.values_json || '{}').__restoredFromArchive ? { ...payload.values, __restoredFromArchive: true } : (payload.values || {});
         await env.DB.prepare('UPDATE applications SET values_json = ?, labels_json = ?, pdf_key = ?, updated_at = ?, edited_by = ?, edit_count = edit_count + 1 WHERE code = ?')
-          .bind(JSON.stringify(payload.values || {}), JSON.stringify(payload.labels || {}), fileId, stamp, 'student', code).run();
+          .bind(JSON.stringify(updatedValues), JSON.stringify(payload.labels || {}), fileId, stamp, 'student', code).run();
         return json({ ok: true, code, updatedAt: stamp, editedBy: 'student' });
       }
       if (existing) return json({ error: 'رمز الاستمارة مستخدم. أعد المحاولة.' }, 409);
