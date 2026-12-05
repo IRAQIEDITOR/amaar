@@ -9,6 +9,21 @@ function authglassDeviceId(){let id=localStorage.getItem('emis-authglass-device'
 async function load(){const q=$('search').value.trim();const r=await api(`admin/students?q=${encodeURIComponent(q)}`);const d=await r.json();if(!r.ok)throw Error(d.error||'تعذر تحميل القائمة');students=d.students||[];render()}
 function render(){ $('count').textContent=`${students.length} طالب`;const body=$('students');body.replaceChildren();$('empty').classList.toggle('hidden',students.length>0);for(const s of students){const tr=document.createElement('tr'),edited=s.editedBy==='admin'?'عدّل الأدمن':s.editedBy==='student'?'عدّل الطالب':'لم تُعدّل';const badge=s.editCount?'<span class="badge edited">'+edited+'</span>':'<span class="badge">جديدة</span>';tr.innerHTML=`<td>${safe(nameOf(s))}</td><td>${safe(s.code)}</td><td>${safe(dateOf(s))}</td><td>${safe(s.editCount?new Date(s.updatedAt).toLocaleString('ar-IQ'):'—')}</td><td>${badge}</td><td><div class="actions"><button class="soft" data-action="open" data-code="${safe(s.code)}">فتح الاستمارة</button><button class="primary" data-action="pdf" data-code="${safe(s.code)}">تنزيل PDF</button><button class="danger" data-action="delete" data-code="${safe(s.code)}">حذف الطالب</button></div></td>`;body.appendChild(tr)}}
 async function getPdf(code){const r=await api(`admin/pdf/${encodeURIComponent(code)}`);if(!r.ok){const d=await r.json().catch(()=>({}));throw Error(d.error||'تعذر تنزيل PDF')}return await r.blob()}
+async function normalizePortraitCrop(blob){
+ const url=URL.createObjectURL(blob);
+ try{
+  const image=await new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>resolve(img);img.onerror=()=>reject(new Error('تعذر فتح الصورة المحفوظة.'));img.src=url});
+  const targetRatio=4/5,ratio=image.naturalWidth/image.naturalHeight;
+  if(Math.abs(ratio-targetRatio)<.005)return blob;
+  let sx=0,sy=0,sw=image.naturalWidth,sh=image.naturalHeight;
+  if(ratio>targetRatio){sw=Math.round(sh*targetRatio);sx=Math.round((image.naturalWidth-sw)/2)}
+  else{sh=Math.round(sw/targetRatio);sy=Math.round((image.naturalHeight-sh)/2)}
+  const scale=Math.min(1,3000/Math.max(sw,sh)),canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(sw*scale));canvas.height=Math.max(1,Math.round(sh*scale));
+  canvas.getContext('2d').drawImage(image,sx,sy,sw,sh,0,0,canvas.width,canvas.height);
+  for(const quality of [.94,.90,.86,.82]){const cropped=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));if(cropped&&cropped.size<=1024*1024)return cropped}
+  return await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.78));
+ }finally{URL.revokeObjectURL(url)}
+}
 async function showAttachmentPages(blob,student){
  const box=$('attachmentPages');box.replaceChildren();
  if(!window.pdfjsLib)throw Error('تعذر تحميل عارض PDF. حدّث الصفحة ثم أعد المحاولة.');
@@ -19,7 +34,7 @@ async function showAttachmentPages(blob,student){
  try{
   const response=await api(`admin/photo/${encodeURIComponent(student.code)}`);
   if(response.ok&&current===student){
-   const blob=await response.blob();
+   const blob=await normalizePortraitCrop(await response.blob());
    if(studentPhotoObjectUrl)URL.revokeObjectURL(studentPhotoObjectUrl);
    studentPhotoObjectUrl=URL.createObjectURL(blob);
    studentPhotoExtension=({'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','image/heic':'heic','image/heif':'heif'}[blob.type.split(';')[0]]||'img');
