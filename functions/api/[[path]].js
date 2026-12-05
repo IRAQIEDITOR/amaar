@@ -406,6 +406,19 @@ export async function onRequest(context) {
     return json({ error: 'المسار غير موجود.' }, 404);
   }
 
+  if (area === 'student' && action === 'photo' && request.method === 'GET' && codePattern.test(code)) {
+    if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
+    if (!await rateLimit(request, env, 'student-photo', 20, 900)) return json({ error: 'محاولات كثيرة. حاول بعد قليل.' }, 429);
+    const row = await getRecord(env, code);
+    if (!row || !phoneMatchesStudent(row, url.searchParams.get('phone'))) return json({ error: 'رمز الاستمارة أو رقم الهاتف غير صحيح.' }, 404);
+    try {
+      const asset = await storageDownloadAsset(env, `applications/${code}-portrait`);
+      if (!asset) return json({ error: 'الصورة الأصلية غير محفوظة لهذه الاستمارة.' }, 404);
+      const imageType = detectPortraitMime(asset.bytes);
+      if (!imageType) return json({ error: 'ملف صورة الطالب المحفوظ غير صالح.' }, 415);
+      return new Response(asset.bytes, { headers: { 'content-type': imageType, 'content-disposition': 'inline', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
+    } catch (error) { return json({ error: error.message || 'تعذر تحميل الصورة الأصلية.' }, 502); }
+  }
   if (area === 'student' && action === 'pdf' && request.method === 'GET' && codePattern.test(code)) {
     if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
     if (!await rateLimit(request, env, 'student-pdf', 20, 900)) return json({ error: 'محاولات كثيرة. حاول بعد قليل.' }, 429);
