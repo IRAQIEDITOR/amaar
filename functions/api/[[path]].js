@@ -511,21 +511,30 @@ export async function onRequest(context) {
       if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
       const row = await getRecord(env, code);
       if (!row) return json({ error: 'لم نعثر على استمارة الطالب.' }, 404);
+      if (isArchivedRecord(row)) return json({ ok: true, code, archived: true, alreadyArchived: true });
       try {
         await rememberDeletedIdentifiers(env, [JSON.parse(row.values_json || '{}')]);
         await storageDelete(env, [row.pdf_key, `applications/${code}-portrait`]);
-        await env.DB.prepare('DELETE FROM applications WHERE code = ?').bind(code).run();
-        return json({ ok: true, code });
-      } catch (error) { return json({ error: error.message || 'تعذر حذف استمارة الطالب.' }, 502); }
+        await env.DB.prepare('UPDATE applications SET pdf_key = ? WHERE code = ?').bind(ARCHIVED_PDF_KEY, code).run();
+        return json({ ok: true, code, archived: true });
+      } catch (error) { return json({ error: error.message || 'تعذر أرشفة استمارة الطالب.' }, 502); }
     }
     if (action === 'students' && request.method === 'GET') {
       const q = (url.searchParams.get('q') || '').trim().toLowerCase();
-      const { results = [] } = await env.DB.prepare('SELECT code, values_json, labels_json, created_at, updated_at, edited_by, edit_count FROM applications WHERE pdf_key <> ? ORDER BY updated_at DESC LIMIT 5000').bind(ARCHIVED_PDF_KEY).all();
+      const allRecords = url.searchParams.get('view') === 'all';
+      const results = allRecords
+        ? (await env.DB.prepare('SELECT code, values_json, labels_json, pdf_key, created_at, updated_at, edited_by, edit_count FROM applications ORDER BY updated_at DESC LIMIT 10000').all()).results || []
+        : (await env.DB.prepare('SELECT code, values_json, labels_json, pdf_key, created_at, updated_at, edited_by, edit_count FROM applications WHERE pdf_key <> ? ORDER BY updated_at DESC LIMIT 5000').bind(ARCHIVED_PDF_KEY).all()).results || [];
+      const totalRow = allRecords ? await env.DB.prepare('SELECT COUNT(*) AS total FROM applications').first() : null;
       const rows = results.map(row => {
         const values = JSON.parse(row.values_json);
-        return { code: row.code, values, labels: JSON.parse(row.labels_json), createdAt: row.created_at, updatedAt: row.updated_at, editedBy: row.edited_by, editCount: row.edit_count, restoredFromArchive: !!values.__restoredFromArchive };
+        return {
+          code: row.code, values, labels: JSON.parse(row.labels_json), createdAt: row.created_at,
+          updatedAt: row.updated_at, editedBy: row.edited_by, editCount: row.edit_count,
+          restoredFromArchive: !!values.__restoredFromArchive, hasFiles: row.pdf_key !== ARCHIVED_PDF_KEY
+        };
       }).filter(row => !q || `${row.values.firstName || ''} ${row.values.fatherName || ''} ${row.values.paternalGrandfather || ''} ${row.values.surname || ''} ${row.code}`.toLowerCase().includes(q));
-      return json({ students: rows });
+      return json(allRecords ? { students: rows, totalCount: Number(totalRow?.total || 0) } : { students: rows });
     }
     if (action === 'student' && request.method === 'GET' && codePattern.test(code)) {
       const row = await getRecord(env, code);
