@@ -520,7 +520,7 @@ export async function onRequest(context) {
     }
     if (action === 'students' && request.method === 'GET') {
       const q = (url.searchParams.get('q') || '').trim().toLowerCase();
-      const { results = [] } = await env.DB.prepare('SELECT code, values_json, labels_json, created_at, updated_at, edited_by, edit_count FROM applications WHERE pdf_key <> ? ORDER BY created_at DESC LIMIT 5000').bind(ARCHIVED_PDF_KEY).all();
+      const { results = [] } = await env.DB.prepare('SELECT code, values_json, labels_json, created_at, updated_at, edited_by, edit_count FROM applications WHERE pdf_key <> ? ORDER BY updated_at DESC LIMIT 5000').bind(ARCHIVED_PDF_KEY).all();
       const rows = results.map(row => {
         const values = JSON.parse(row.values_json);
         return { code: row.code, values, labels: JSON.parse(row.labels_json), createdAt: row.created_at, updatedAt: row.updated_at, editedBy: row.edited_by, editCount: row.edit_count, restoredFromArchive: !!values.__restoredFromArchive };
