@@ -183,6 +183,25 @@ async function storageUpload(env, existingPath, bytes, code) {
   }
   return objectPath;
 }
+async function storageUploadAsset(env, objectPath, bytes, contentType) {
+  const { key } = supabaseConfig(env);
+  const response = await fetch(supabaseObjectUrl(env, objectPath), {
+    method: 'POST',
+    headers: { apikey: key, 'content-type': contentType, 'cache-control': 'no-store', 'x-upsert': 'true' },
+    body: bytes
+  });
+  if (!response.ok) {
+    const result = await response.json().catch(() => ({}));
+    throw new Error(result.message || result.error || 'تعذر حفظ صورة الطالب الأصلية.');
+  }
+}
+async function storageDownloadAsset(env, objectPath) {
+  const { key } = supabaseConfig(env);
+  const response = await fetch(supabaseObjectUrl(env, objectPath, true), { headers: { apikey: key, 'cache-control': 'no-store' } });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error('تعذر تنزيل صورة الطالب الأصلية.');
+  return { bytes: new Uint8Array(await response.arrayBuffer()), contentType: response.headers.get('content-type') || 'image/jpeg' };
+}
 async function storageDownload(env, objectPath) {
   if (!objectPath) throw new Error('مسار ملف PDF غير موجود.');
   const { key } = supabaseConfig(env);
@@ -222,10 +241,16 @@ async function readForm(request, maxBytes) {
   const data = await request.formData();
   const raw = data.get('payload');
   const file = data.get('pdf');
+  const portraitFile = data.get('portrait');
   if (typeof raw !== 'string' || !file || typeof file.arrayBuffer !== 'function') throw new Error('بيانات الحفظ غير مكتملة.');
   const payload = JSON.parse(raw);
   if (file.size < 1000 || file.size > maxBytes || file.type !== 'application/pdf') throw new Error('حجم أو نوع ملف PDF غير مقبول.');
-  return { payload, bytes: new Uint8Array(await file.arrayBuffer()) };
+  let portrait = null;
+  if (portraitFile !== null) {
+    if (typeof portraitFile.arrayBuffer !== 'function' || !String(portraitFile.type || '').startsWith('image/') || portraitFile.size < 1 || portraitFile.size > 1024 * 1024) throw new Error('صورة الطالب يجب أن تكون ملف صورة وحجمها 1 MB أو أقل.');
+    portrait = { bytes: new Uint8Array(await portraitFile.arrayBuffer()), contentType: portraitFile.type || 'image/jpeg' };
+  }
+  return { payload, bytes: new Uint8Array(await file.arrayBuffer()), portrait };
 }
 async function makeAdminPdf(env, fileId, firstPageBytes) {
   const oldBytes = await storageDownload(env, fileId);
