@@ -475,6 +475,7 @@ export async function onRequest(context) {
         const objects = results.flatMap(row => [row.pdf_key, `applications/${row.code}-portrait`]).filter(Boolean);
         for (let i = 0; i < objects.length; i += 1000) await storageDelete(env, objects.slice(i, i + 1000));
         await env.DB.prepare('DELETE FROM applications').run();
+        await env.DB.prepare('DELETE FROM rate_limits WHERE bucket = ? AND window_start = ?').bind(STORAGE_RESERVATION_BUCKET, SYSTEM_SETTING_WINDOW).run();
         return json({ ok: true, deleted: results.length });
       } catch (error) { return json({ error: error.message || 'تعذر حذف دفعة الطلاب.' }, 502); }
     }
