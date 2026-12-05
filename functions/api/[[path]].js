@@ -332,12 +332,22 @@ export async function onRequest(context) {
       const configured = Boolean(env.SUPABASE_URL && env.SUPABASE_SECRET_KEY);
       return json({ configured, bucket: String(env.SUPABASE_BUCKET || 'emis-student-pdfs') });
     }
+    if (action === 'photo' && request.method === 'GET' && codePattern.test(code)) {
+      const row = await getRecord(env, code);
+      if (!row) return json({ error: 'لم نعثر على استمارة الطالب.' }, 404);
+      try {
+        const asset = await storageDownloadAsset(env, `applications/${code}-portrait`);
+        if (!asset) return json({ error: 'الصورة الأصلية غير محفوظة لهذه الاستمارة.' }, 404);
+        return new Response(asset.bytes, { headers: { 'content-type': asset.contentType, 'content-disposition': 'inline', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
+      } catch (error) { return json({ error: error.message || 'تعذر تحميل الصورة الأصلية.' }, 502); }
+    }
     if (action === 'delete' && request.method === 'DELETE' && codePattern.test(code)) {
       if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
       const row = await getRecord(env, code);
       if (!row) return json({ error: 'لم نعثر على استمارة الطالب.' }, 404);
       try {
         await storageDelete(env, row.pdf_key);
+        await storageDelete(env, `applications/${code}-portrait`);
         await env.DB.prepare('DELETE FROM applications WHERE code = ?').bind(code).run();
         return json({ ok: true, code });
       } catch (error) { return json({ error: error.message || 'تعذر حذف استمارة الطالب.' }, 502); }
@@ -368,7 +378,7 @@ export async function onRequest(context) {
       try {
         const row = await getRecord(env, code);
         if (!row) return json({ error: 'لم نعثر على الاستمارة.' }, 404);
-        const { payload, bytes } = await readForm(request, Number(env.MAX_PDF_BYTES || 25000000));
+        const { payload, bytes, portrait } = await readForm(request, Number(env.MAX_PDF_BYTES || 25000000));
         const normalized = normalizeStudentValues(payload.values);
         if (normalized.error) return json({ error: normalized.error }, 400);
         payload.values = normalized.values;
@@ -376,6 +386,7 @@ export async function onRequest(context) {
         if (conflict) return json({ error: conflict }, 409);
         const pdf = await makeAdminPdf(env, row.pdf_key, bytes);
         const fileId = await storageUpload(env, row.pdf_key, pdf, code);
+        if (portrait) await storageUploadAsset(env, `applications/${code}-portrait`, portrait.bytes, portrait.contentType);
         const updated = now();
         await env.DB.prepare('UPDATE applications SET values_json = ?, labels_json = ?, pdf_key = ?, updated_at = ?, edited_by = ?, edit_count = edit_count + 1 WHERE code = ?')
           .bind(JSON.stringify(payload.values || {}), JSON.stringify(payload.labels || {}), fileId, updated, 'admin', code).run();
@@ -405,10 +416,11 @@ export async function onRequest(context) {
     if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
     if (!await rateLimit(request, env, 'save', 20, 900)) return json({ error: 'محاولات إرسال كثيرة. حاول بعد قليل.' }, 429);
     try {
-      const { payload, bytes } = await readForm(request, Number(env.MAX_PDF_BYTES || 25000000));
+      const { payload, bytes, portrait } = await readForm(request, Number(env.MAX_PDF_BYTES || 25000000));
       const code = String(payload.code || '').toUpperCase();
       if (!codePattern.test(code)) return json({ error: 'رمز الاستمارة غير صالح.' }, 400);
       const existing = await getRecord(env, code);
+      if (!existing && !portrait) return json({ error: 'صورة الطالب إلزامية. أعد إرفاق الصورة قبل الإرسال.' }, 400);
       const stamp = now();
       const normalized = normalizeStudentValues(payload.values);
       if (normalized.error) return json({ error: normalized.error }, 400);
@@ -419,6 +431,7 @@ export async function onRequest(context) {
         if (conflict) return json({ error: conflict }, 409);
         const savedBytes = payload.keepAttachments === true ? await makeAdminPdf(env, existing.pdf_key, bytes) : bytes;
         const fileId = await storageUpload(env, existing.pdf_key, savedBytes, code);
+        if (portrait) await storageUploadAsset(env, `applications/${code}-portrait`, portrait.bytes, portrait.contentType);
         await env.DB.prepare('UPDATE applications SET values_json = ?, labels_json = ?, pdf_key = ?, updated_at = ?, edited_by = ?, edit_count = edit_count + 1 WHERE code = ?')
           .bind(JSON.stringify(payload.values || {}), JSON.stringify(payload.labels || {}), fileId, stamp, 'student', code).run();
         return json({ ok: true, code, updatedAt: stamp, editedBy: 'student' });
@@ -431,6 +444,8 @@ export async function onRequest(context) {
       const waiting = await submissionWaitSeconds(env, visitorBucket);
       if (waiting) return json({ error: cooldownMessage(waiting), waitSeconds: waiting }, 429);
       const fileId = await storageUpload(env, null, bytes, code);
+      try { await storageUploadAsset(env, `applications/${code}-portrait`, portrait.bytes, portrait.contentType); }
+      catch (error) { await storageDelete(env, fileId).catch(() => {}); throw error; }
       const nowSeconds = Math.floor(Date.now() / 1000);
       const results = await env.DB.batch([
         env.DB.prepare(`INSERT INTO applications(code, values_json, labels_json, pdf_key, created_at, updated_at, edited_by, edit_count)
@@ -446,6 +461,7 @@ export async function onRequest(context) {
       ]);
       if (Number(results?.[0]?.meta?.changes || 0) !== 1) {
         await storageDelete(env, fileId).catch(() => {});
+        await storageDelete(env, `applications/${code}-portrait`).catch(() => {});
         const waitAgain = await submissionWaitSeconds(env, visitorBucket);
         if (waitAgain) return json({ error: cooldownMessage(waitAgain), waitSeconds: waitAgain }, 429);
         const latestConflict = await findIdentifierConflict(env, payload.values, '');
