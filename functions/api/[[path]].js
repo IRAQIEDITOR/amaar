@@ -222,16 +222,18 @@ async function storageDownload(env, objectPath) {
   }
   return new Uint8Array(await response.arrayBuffer());
 }
-async function storageDelete(env, objectPath) {
-  if (!objectPath) return;
-  const { key } = supabaseConfig(env);
-  const response = await fetch(supabaseObjectUrl(env, objectPath), {
+async function storageDelete(env, objectPaths) {
+  const paths = (Array.isArray(objectPaths) ? objectPaths : [objectPaths]).filter(Boolean);
+  if (!paths.length) return;
+  const { base, key, bucket } = supabaseConfig(env);
+  const response = await fetch(`${base}/storage/v1/object/${encodeURIComponent(bucket)}`, {
     method: 'DELETE',
-    headers: { apikey: key, authorization: `Bearer ${key}`, 'cache-control': 'no-store' }
+    headers: { apikey: key, authorization: `Bearer ${key}`, 'content-type': 'application/json', 'cache-control': 'no-store' },
+    body: JSON.stringify({ prefixes: paths })
   });
   if (!response.ok && response.status !== 404) {
     const result = await response.json().catch(() => ({}));
-    throw new Error(result.message || result.error || 'تعذر حذف ملف الطالب من Supabase.');
+    throw new Error(result.message || result.error || 'تعذر حذف ملفات الطالب من Supabase.');
   }
 }
 function parseRecord(row) {
@@ -356,8 +358,7 @@ export async function onRequest(context) {
       const row = await getRecord(env, code);
       if (!row) return json({ error: 'لم نعثر على استمارة الطالب.' }, 404);
       try {
-        await storageDelete(env, row.pdf_key);
-        await storageDelete(env, `applications/${code}-portrait`);
+        await storageDelete(env, [row.pdf_key, `applications/${code}-portrait`]);
         await env.DB.prepare('DELETE FROM applications WHERE code = ?').bind(code).run();
         return json({ ok: true, code });
       } catch (error) { return json({ error: error.message || 'تعذر حذف استمارة الطالب.' }, 502); }
