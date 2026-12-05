@@ -151,13 +151,13 @@
     } finally {resetA4Print();}
   }
   async function postPdf(path,payload,pdf) {
-    const data=new FormData();data.append('payload',JSON.stringify(payload));data.append('pdf',pdf,'application.pdf');
+    const data=new FormData();data.append('payload',JSON.stringify(payload));data.append('pdf',pdf,'application.pdf');const portrait=window.emisOriginalStudentPhoto;if(portrait instanceof Blob)data.append('portrait',portrait,portrait.name||'student-photo');
     const r=await api(path,{method:'POST',body:data}),d=await r.json().catch(()=>({}));if(!r.ok){const error=new Error(d.error||'تعذر الحفظ');if(Number(d.waitSeconds)>0)error.waitSeconds=Number(d.waitSeconds);throw error}return d;
   }
   async function saveStudent() {
     if(busy)return;const isNewSubmission=mode==='new';if(isNewSubmission)showSubmissionLoading();busy=true;const button=document.getElementById('cloudSaveButton');if(button)button.disabled=true;
     try {
-      const keepAttachments=mode==='student-edit'&&savedAttachmentsAvailable&&!window.emisAttachmentsChanged;const pdf=await renderPdf(keepAttachments),data=await postPdf('student/save',{code:appCode,mode:mode==='student-edit'?'edit':'create',authPhone:mode==='student-edit'?editPhone:'',keepAttachments,visitorId:mode==='new'?submissionVisitorId():undefined,...serialize()},pdf);await window.emisClearLocalDraft?.();
+      const keepAttachments=mode==='student-edit'&&savedAttachmentsAvailable&&!window.emisAttachmentsChanged;const pdf=await renderPdf(keepAttachments),data=await postPdf('student/save',{code:appCode,mode:mode==='student-edit'?'edit':'create',authPhone:mode==='student-edit'?editPhone:'',keepAttachments,visitorId:mode==='new'?submissionVisitorId():undefined,...serialize()},pdf);await window.emisClearLocalDraft?.();window.emisOriginalStudentPhoto=null;
       mode='student-edit';appCode=data.code;editPhone=serialize().values.phone||editPhone;savedAttachmentsAvailable=true;window.emisSavedAttachmentsAvailable=true;window.emisAttachmentsChanged=false;window.emisNewAttachmentIds={};document.getElementById('serialNumber').textContent=appCode;
       status(`تم الحفظ. رمز الاستمارة ${appCode}؛ احتفظ به إذا احتجت التعديل لاحقاً.`);
       if(isNewSubmission){hideSubmissionLoading();try{localStorage.setItem(submissionCooldownKey,String(Date.now()+submissionCooldownMs))}catch(e){}if(button)button.hidden=true;const pdfUrl='/api/student/pdf/'+encodeURIComponent(appCode)+'?phone='+encodeURIComponent(editPhone);showSubmissionSuccess(pdfUrl)}else saveButton('حفظ التعديلات',saveStudent);
