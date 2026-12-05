@@ -477,7 +477,7 @@ export async function onRequest(context) {
       if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
       if (!await submissionsArePaused(env)) return json({ error: 'أوقف استقبال التقديم أولاً قبل تصفير الدفعة.' }, 409);
       try {
-        const { results = [] } = await env.DB.prepare('SELECT code, values_json, labels_json, pdf_key, created_at, updated_at, edited_by, edit_count FROM applications').all();
+        const { results = [] } = await env.DB.prepare('SELECT code, values_json, labels_json, pdf_key, created_at, updated_at, edited_by, edit_count FROM applications WHERE pdf_key <> ?').bind(ARCHIVED_PDF_KEY).all();
         if (!results.length) return json({ ok: true, deleted: 0, archived: 0 });
         await rememberDeletedIdentifiers(env, results.map(row => JSON.parse(row.values_json || '{}')));
         const objects = results.flatMap(row => [row.pdf_key, `applications/${row.code}-portrait`]).filter(Boolean);
