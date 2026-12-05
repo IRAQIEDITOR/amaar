@@ -267,12 +267,43 @@ async function getSupabaseStorageBytes(env) {
   }
   return totalBytes;
 }
+const STORAGE_RESERVATION_BUCKET = 'system:storage-reservations';
+async function getStorageReservedBytes(env) {
+  const row = await env.DB.prepare('SELECT hits FROM rate_limits WHERE bucket = ? AND window_start = ?').bind(STORAGE_RESERVATION_BUCKET, SYSTEM_SETTING_WINDOW).first();
+  return Math.max(0, Number(row?.hits || 0));
+}
+async function releaseStorageReservation(env, bytes) {
+  const amount = Math.max(0, Math.floor(Number(bytes) || 0));
+  if (!amount) return;
+  await env.DB.prepare('UPDATE rate_limits SET hits = MAX(0, hits - ?) WHERE bucket = ? AND window_start = ?')
+    .bind(amount, STORAGE_RESERVATION_BUCKET, SYSTEM_SETTING_WINDOW).run();
+  await env.DB.prepare('DELETE FROM rate_limits WHERE bucket = ? AND window_start = ? AND hits <= 0')
+    .bind(STORAGE_RESERVATION_BUCKET, SYSTEM_SETTING_WINDOW).run();
+}
 async function storageCapacityStatus(env, additionalBytes = 0) {
   const { limitBytes, stopPercent, stopBytes } = storageCapacityConfig(env);
-  const usedBytes = await getSupabaseStorageBytes(env);
-  const reached = usedBytes + Math.max(0, Number(additionalBytes) || 0) >= stopBytes;
+  const [usedBytes, reservedBytes] = await Promise.all([getSupabaseStorageBytes(env), getStorageReservedBytes(env)]);
+  const reached = usedBytes + reservedBytes + Math.max(0, Number(additionalBytes) || 0) >= stopBytes;
   if (reached) await setSubmissionsPaused(env, true);
-  return { usedBytes, limitBytes, stopBytes, stopPercent, percent: Math.min(100, Math.round(usedBytes / limitBytes * 1000) / 10), allowed: !reached };
+  return { usedBytes, reservedBytes, limitBytes, stopBytes, stopPercent, percent: Math.min(100, Math.round(usedBytes / limitBytes * 1000) / 10), allowed: !reached };
+}
+async function reserveStorageCapacity(env, additionalBytes) {
+  const amount = Math.max(0, Math.floor(Number(additionalBytes) || 0));
+  const status = await storageCapacityStatus(env);
+  if (!status.allowed || status.usedBytes + status.reservedBytes + amount >= status.stopBytes) {
+    await setSubmissionsPaused(env, true);
+    return { ...status, allowed: false };
+  }
+  const row = await env.DB.prepare(`INSERT INTO rate_limits(bucket, window_start, hits) VALUES (?, ?, ?)
+    ON CONFLICT(bucket, window_start) DO UPDATE SET hits = rate_limits.hits + excluded.hits
+    WHERE rate_limits.hits + excluded.hits + ? < ?
+    RETURNING hits`)
+    .bind(STORAGE_RESERVATION_BUCKET, SYSTEM_SETTING_WINDOW, amount, status.usedBytes, status.stopBytes).first();
+  if (!row) {
+    await setSubmissionsPaused(env, true);
+    return { ...status, allowed: false };
+  }
+  return { ...status, reservedBytes: Number(row.hits), allowed: true };
 }
 function detectPortraitMime(bytes) {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
@@ -583,13 +614,15 @@ export async function onRequest(context) {
       if (!visitorBucket) return json({ error: 'تعذر التحقق من جلسة الإرسال. حدّث الصفحة ثم أعد المحاولة.' }, 400);
       const waiting = await submissionWaitSeconds(env, visitorBucket);
       if (waiting) return json({ error: cooldownMessage(waiting), waitSeconds: waiting }, 429);
+      const reservedBytes = bytes.length + portrait.bytes.length;
       let capacity;
-      try { capacity = await storageCapacityStatus(env, bytes.length + portrait.bytes.length); }
+      try { capacity = await reserveStorageCapacity(env, reservedBytes); }
       catch (error) {
         await setSubmissionsPaused(env, true);
         return json({ error: error.message || 'تعذر فحص مساحة التخزين، أوقفنا التقديم مؤقتًا.' }, 503);
       }
       if (!capacity.allowed) return json({ error: 'تم إيقاف التقديم تلقائيًا قبل امتلاء مساحة التخزين. نزّل الدفعة واحذفها، ثم أعد فتح التقديم من غرفة الأدمن.', paused: true, ...capacity }, 423);
+      try {
       const fileId = await storageUpload(env, null, bytes, code);
       try { await storageUploadAsset(env, `applications/${code}-portrait`, portrait.bytes); }
       catch (error) { await storageDelete(env, fileId).catch(() => {}); throw error; }
@@ -616,6 +649,7 @@ export async function onRequest(context) {
         return json({ error: 'رمز الاستمارة مستخدم. حدّث الصفحة وأعد المحاولة.' }, 409);
       }
       return json({ ok: true, code, createdAt: stamp });
+      } finally { await releaseStorageReservation(env, reservedBytes).catch(() => {}); }
     } catch (error) { return json({ error: error.message || 'تعذر حفظ الاستمارة.' }, 400); }
   }
   return json({ error: 'المسار غير موجود.' }, 404);
