@@ -226,6 +226,54 @@ async function storageUploadAsset(env, objectPath, bytes) {
     throw new Error(result.message || result.error || 'تعذر حفظ صورة الطالب الأصلية.');
   }
 }
+function storageCapacityConfig(env) {
+  const rawLimit = Number(env.SUPABASE_STORAGE_LIMIT_GB || 1);
+  const limitBytes = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.floor(rawLimit * 1_000_000_000) : 1_000_000_000;
+  const rawPercent = Number(env.SUPABASE_STORAGE_STOP_PERCENT || 95);
+  const stopPercent = Number.isFinite(rawPercent) ? Math.max(50, Math.min(99.9, rawPercent)) : 95;
+  return { limitBytes, stopPercent, stopBytes: Math.floor(limitBytes * stopPercent / 100) };
+}
+async function getSupabaseStorageBytes(env) {
+  const { base, key, bucket } = supabaseConfig(env);
+  const root = `${base}/storage/v1/object/list/${encodeURIComponent(bucket)}`;
+  const pending = [''];
+  const visited = new Set();
+  let totalBytes = 0, pageCount = 0;
+  while (pending.length) {
+    const prefix = pending.pop();
+    if (visited.has(prefix)) continue;
+    visited.add(prefix);
+    let offset = 0;
+    while (true) {
+      if (++pageCount > 200) throw new Error('مخزن الملفات كبير جدًا لفحصه آليًا.');
+      const response = await fetch(root, {
+        method: 'POST',
+        headers: { apikey: key, authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ prefix, limit: 1000, offset, sortBy: { column: 'name', order: 'asc' } })
+      });
+      const entries = await response.json().catch(() => null);
+      if (!response.ok || !Array.isArray(entries)) throw new Error('تعذر قراءة حجم ملفات Supabase.');
+      for (const item of entries) {
+        if (item.id == null) {
+          if (item.name) pending.push(prefix ? `${prefix}/${item.name}` : item.name);
+          continue;
+        }
+        const size = Number(item.metadata?.size);
+        if (Number.isFinite(size) && size >= 0) totalBytes += size;
+      }
+      if (entries.length < 1000) break;
+      offset += entries.length;
+    }
+  }
+  return totalBytes;
+}
+async function storageCapacityStatus(env, additionalBytes = 0) {
+  const { limitBytes, stopPercent, stopBytes } = storageCapacityConfig(env);
+  const usedBytes = await getSupabaseStorageBytes(env);
+  const reached = usedBytes + Math.max(0, Number(additionalBytes) || 0) >= stopBytes;
+  if (reached) await setSubmissionsPaused(env, true);
+  return { usedBytes, limitBytes, stopBytes, stopPercent, percent: Math.min(100, Math.round(usedBytes / limitBytes * 1000) / 10), allowed: !reached };
+}
 function detectPortraitMime(bytes) {
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
   if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return 'image/png';
@@ -377,6 +425,12 @@ export async function onRequest(context) {
       if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
       const body = await request.json().catch(() => ({}));
       if (typeof body.paused !== 'boolean') return json({ error: 'حالة الإيقاف غير صالحة.' }, 400);
+      if (!body.paused) {
+        try {
+          const capacity = await storageCapacityStatus(env);
+          if (!capacity.allowed) return json({ error: 'مساحة التخزين وصلت إلى حد الإيقاف الآمن. نزّل الدفعة واحذفها أو ارفع حد التخزين في إعدادات Cloudflare قبل إعادة فتح التقديم.', paused: true, ...capacity }, 409);
+        } catch (error) { return json({ error: error.message || 'تعذر التحقق من مساحة التخزين.' }, 503); }
+      }
       await setSubmissionsPaused(env, body.paused);
       return json({ ok: true, paused: body.paused });
     }
@@ -395,7 +449,12 @@ export async function onRequest(context) {
     }
     if (request.method === 'GET' && action === 'storage-status') {
       const configured = Boolean(env.SUPABASE_URL && env.SUPABASE_SECRET_KEY);
-      return json({ configured, bucket: String(env.SUPABASE_BUCKET || 'emis-student-pdfs') });
+      const bucket = String(env.SUPABASE_BUCKET || 'emis-student-pdfs');
+      if (!configured) return json({ configured, bucket });
+      try {
+        const capacity = await storageCapacityStatus(env);
+        return json({ configured, bucket, ...capacity, paused: await submissionsArePaused(env) });
+      } catch (error) { return json({ configured, bucket, error: error.message || 'تعذر فحص مساحة التخزين.' }, 502); }
     }
     if (action === 'photo' && request.method === 'GET' && codePattern.test(code)) {
       const row = await getRecord(env, code);
@@ -524,6 +583,13 @@ export async function onRequest(context) {
       if (!visitorBucket) return json({ error: 'تعذر التحقق من جلسة الإرسال. حدّث الصفحة ثم أعد المحاولة.' }, 400);
       const waiting = await submissionWaitSeconds(env, visitorBucket);
       if (waiting) return json({ error: cooldownMessage(waiting), waitSeconds: waiting }, 429);
+      let capacity;
+      try { capacity = await storageCapacityStatus(env, bytes.length + portrait.bytes.length); }
+      catch (error) {
+        await setSubmissionsPaused(env, true);
+        return json({ error: error.message || 'تعذر فحص مساحة التخزين، أوقفنا التقديم مؤقتًا.' }, 503);
+      }
+      if (!capacity.allowed) return json({ error: 'تم إيقاف التقديم تلقائيًا قبل امتلاء مساحة التخزين. نزّل الدفعة واحذفها، ثم أعد فتح التقديم من غرفة الأدمن.', paused: true, ...capacity }, 423);
       const fileId = await storageUpload(env, null, bytes, code);
       try { await storageUploadAsset(env, `applications/${code}-portrait`, portrait.bytes); }
       catch (error) { await storageDelete(env, fileId).catch(() => {}); throw error; }
