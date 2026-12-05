@@ -1,5 +1,5 @@
 const $=id=>document.getElementById(id), api=(path,options={})=>fetch(`/api/${path}`,{credentials:'same-origin',...options});
-let students=[],current=null,pdfObjectUrl='';
+let students=[],current=null,pdfObjectUrl='',studentPhotoObjectUrl='',studentPhotoExtension='jpg';
 const readable={firstName:'اسم الطالب',fatherName:'اسم الأب',paternalGrandfather:'اسم والد الأب',paternalGreatGrandfather:'اسم جد الأب',surname:'اللقب',motherName:'اسم الأم',maternalGrandfather:'اسم والد الأم',maternalGreatGrandfather:'اسم جد الأم',year:'سنة التولد',month:'شهر التولد',day:'يوم التولد',idType:'نوع الهوية',idNumber:'رقم الهوية / البطاقة',idIssuer:'جهة الإصدار',idRegister:'السجل',idPage:'الصحيفة',idOtherType:'نوع الوثيقة الأخرى',idCivilNumber:'رقم هوية الأحوال',nationality:'الجنسية',birthCountry:'دولة التولد',birthPlace:'مسقط الرأس',motherTongue:'لغة الأم',marital:'الحالة الاجتماعية',blood:'فئة الدم',religion:'الديانة',phone:'رقم الهاتف',studyLanguage:'لغة الدراسة',special:'الاحتياجات الخاصة',specialOther:'تفاصيل الاحتياج',living:'المستوى المعيشي',welfare:'الرعاية الاجتماعية',grade:'الصف الدراسي',section:'الشعبة',governorate:'المحافظة',city:'المدينة / القرية',district:'الحي',mahalla:'المحلة',alley:'الزقاق',landmark:'أقرب نقطة دالة',studentDocType:'نوع مستمسك الطالب',fatherStatus:'حالة الأب',fatherDocType:'نوع مستمسك الأب',motherStatus:'حالة الأم',motherDocType:'نوع مستمسك الأم'};
 function safe(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function nameOf(s){const v=s.values||{};return [v.firstName,v.fatherName,v.paternalGrandfather,v.surname].filter(Boolean).join(' ')||'طالب بلا اسم'}
@@ -16,14 +16,16 @@ async function showAttachmentPages(blob,student){
  const pdf=await pdfjsLib.getDocument({data:await blob.arrayBuffer()}).promise;
  if(!pdf.numPages)throw Error('ملف PDF لا يحتوي صفحات.');
  const values=student.values||{},pageW=2480,pageH=3508,ppm=pageW/210,margin=10*ppm,gap=3*ppm,cardW=87*ppm,bottom=pageH-margin;
- const first=await pdf.getPage(1),firstViewport=first.getViewport({scale:2}),firstCanvas=document.createElement('canvas');
- firstCanvas.width=Math.ceil(firstViewport.width);firstCanvas.height=Math.ceil(firstViewport.height);
- await first.render({canvasContext:firstCanvas.getContext('2d'),viewport:firstViewport}).promise;
- if(current!==student)return;
- const scaleX=firstCanvas.width/794,scaleY=firstCanvas.height/1123,portrait=document.createElement('canvas');
- portrait.width=440;portrait.height=536;
- portrait.getContext('2d').drawImage(firstCanvas,45*scaleX,38*scaleY,110*scaleX,134*scaleY,0,0,portrait.width,portrait.height);
- $('detailPhoto').src=portrait.toDataURL('image/jpeg',.94);$('detailPhoto').hidden=false;$('detailPhotoEmpty').hidden=true;$('downloadStudentPhoto').hidden=false;
+ try{
+  const response=await api(`admin/photo/${encodeURIComponent(student.code)}`);
+  if(response.ok&&current===student){
+   const blob=await response.blob();
+   if(studentPhotoObjectUrl)URL.revokeObjectURL(studentPhotoObjectUrl);
+   studentPhotoObjectUrl=URL.createObjectURL(blob);
+   studentPhotoExtension=({'image/jpeg':'jpg','image/png':'png','image/webp':'webp','image/gif':'gif','image/heic':'heic','image/heif':'heif'}[blob.type.split(';')[0]]||'img');
+   $('detailPhoto').src=studentPhotoObjectUrl;$('detailPhoto').hidden=false;$('detailPhotoEmpty').hidden=true;$('downloadStudentPhoto').hidden=false;
+  }
+ }catch{}
  const people=[{key:'student',title:'الطالب',type:values.idType==='national'?'national':values.idType==='other'?(values.studentDocType||'old'):'old',alive:true}];
  if(values.fatherStatus!=='deceased')people.push({key:'father',title:'الأب',type:values.fatherDocType==='old'?'old':'national',alive:true});
  if(values.motherStatus!=='deceased')people.push({key:'mother',title:'الأم',type:values.motherDocType==='old'?'old':'national',alive:true});
@@ -70,7 +72,7 @@ async function showAttachmentPages(blob,student){
  if(!box.children.length)box.innerHTML='<div class="attachment-empty">لا توجد مستمسكات محفوظة.</div>';
 }
 function download(blob,name){const a=document.createElement('a'),url=URL.createObjectURL(blob);a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)}
-async function showDetails(s){current=s;$('detailTitle').textContent=nameOf(s);$('detailMeta').textContent=`رقم الاستمارة: ${s.code} • آخر تعديل: ${s.editCount?new Date(s.updatedAt).toLocaleString('ar-IQ'):'لا يوجد'} • بواسطة: ${s.editedBy==='admin'?'الأدمن':s.editedBy==='student'?'الطالب':'لم تعدّل'}`;const box=$('detailFields');box.replaceChildren();for(const [key,value] of Object.entries(s.values||{})){if(value===''||value===null||value===undefined||key.startsWith('idPhoto'))continue;const label=s.labels?.[key]||readable[key]||key;const div=document.createElement('div');div.className='field';div.innerHTML=`<b>${safe(label)}</b><span>${safe(Array.isArray(value)?value.join('، '):value)}</span>`;box.appendChild(div)}$('detailPhoto').hidden=true;$('detailPhotoEmpty').hidden=false;$('downloadStudentPhoto').hidden=true;$('details').classList.add('open');$('attachmentPages').innerHTML='<div class="attachment-empty">جارٍ تحميل المستمسكات…</div>';try{const blob=await getPdf(s.code);if(current===s)await showAttachmentPages(blob,s)}catch(e){if(current===s){$('attachmentPages').innerHTML=`<div class="attachment-empty">${safe(e.message)}</div>`;$('detailMeta').textContent+=' • '+e.message}}}
+async function showDetails(s){current=s;if(studentPhotoObjectUrl){URL.revokeObjectURL(studentPhotoObjectUrl);studentPhotoObjectUrl=''}$('detailTitle').textContent=nameOf(s);$('detailMeta').textContent=`رقم الاستمارة: ${s.code} • آخر تعديل: ${s.editCount?new Date(s.updatedAt).toLocaleString('ar-IQ'):'لا يوجد'} • بواسطة: ${s.editedBy==='admin'?'الأدمن':s.editedBy==='student'?'الطالب':'لم تعدّل'}`;const box=$('detailFields');box.replaceChildren();for(const [key,value] of Object.entries(s.values||{})){if(value===''||value===null||value===undefined||key.startsWith('idPhoto'))continue;const label=s.labels?.[key]||readable[key]||key;const div=document.createElement('div');div.className='field';div.innerHTML=`<b>${safe(label)}</b><span>${safe(Array.isArray(value)?value.join('، '):value)}</span>`;box.appendChild(div)}$('detailPhoto').hidden=true;$('detailPhotoEmpty').hidden=false;$('downloadStudentPhoto').hidden=true;$('details').classList.add('open');$('attachmentPages').innerHTML='<div class="attachment-empty">جارٍ تحميل المستمسكات…</div>';try{const blob=await getPdf(s.code);if(current===s)await showAttachmentPages(blob,s)}catch(e){if(current===s){$('attachmentPages').innerHTML=`<div class="attachment-empty">${safe(e.message)}</div>`;$('detailMeta').textContent+=' • '+e.message}}}
 async function updateStorageStatus(){try{const r=await api('admin/storage-status');const d=await r.json();$('storageStatus').textContent=r.ok&&d.configured?`Supabase جاهز • ${d.bucket}`:'إعداد تخزين Supabase ناقص'}catch{$('storageStatus').textContent='تعذر التحقق من Supabase'}}
 async function start(){ $('loginCard').classList.add('hidden');$('panel').classList.remove('hidden');$('logout').classList.remove('hidden');await load();await updateStorageStatus() }
 $('loginForm').addEventListener('submit',async e=>{e.preventDefault();$('loginError').textContent='';const btn=e.submitter;btn.disabled=true;try{const r=await api('admin/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:$('username').value.trim(),password:$('password').value,hwid:authglassDeviceId()})});const d=await r.json();if(!r.ok)throw Error(d.error||'تعذر تسجيل الدخول');$('password').value='';await start()}catch(err){$('loginError').textContent=err.message}finally{btn.disabled=false}});
@@ -84,7 +86,7 @@ $('students').addEventListener('click',async e=>{const b=e.target.closest('butto
 $('detailDelete').addEventListener('click',async()=>{try{if(current)await deleteStudentRecord(current)}catch(e){$('detailMeta').textContent=e.message}});
 
 $('detailPdf').addEventListener('click',async()=>{if(!current)return;try{download(await getPdf(current.code),`استمارة-${nameOf(current)}-${current.code}.pdf`)}catch(e){$('detailMeta').textContent=e.message}});
-$('downloadStudentPhoto').addEventListener('click',()=>{if(!current||!$('detailPhoto').src)return;const a=document.createElement('a');a.href=$('detailPhoto').src;a.download=`${nameOf(current)}.jpg`;document.body.append(a);a.click();a.remove()});
+$('downloadStudentPhoto').addEventListener('click',()=>{if(!current||!studentPhotoObjectUrl)return;const a=document.createElement('a');a.href=studentPhotoObjectUrl;a.download=`${nameOf(current)}.${studentPhotoExtension}`;document.body.append(a);a.click();a.remove()});
 let zoomValue=100;
 const zoomStage=document.querySelector('.zoom-stage'),zoomImage=$('zoomImage');
 function setZoom(value){zoomValue=Math.max(50,Math.min(300,Math.round(value/10)*10));$('zoomRange').value=String(zoomValue);$('zoomPercent').textContent=`${zoomValue}%`;zoomImage.style.width=`${zoomValue}%`;if(zoomValue<=100){zoomStage.scrollLeft=0;zoomStage.scrollTop=0}}
