@@ -122,6 +122,21 @@
     if(!button){button=document.createElement('button');button.id='cloudSaveButton';button.className='btn primary';document.querySelector('.result-tools').prepend(button);}
     button.textContent=text;button.onclick=handler;button.hidden=false;
   }
+  const submissionCooldownKey='emis-submission-wait-until', submissionCooldownMs=15*60*1000;
+  let cooldownTicker=null;
+  function showSubmissionSuccess(code){
+    const style=document.createElement('style');style.textContent='.submission-success-overlay{position:fixed;inset:0;z-index:25000;background:#102522b8;display:grid;place-items:center;padding:18px}.submission-success-card{width:min(100%,430px);background:#fff;border-radius:16px;padding:24px;text-align:center;box-shadow:0 18px 55px #0004}.submission-success-card h2{margin:0 0 8px;color:#0b655d}.submission-success-card p{margin:6px 0 16px;color:#526260}.submission-success-card button{width:100%;padding:12px;font-size:16px}';document.head.appendChild(style);
+    const overlay=document.createElement('div');overlay.className='submission-success-overlay';overlay.innerHTML='<section class="submission-success-card" role="dialog" aria-modal="true" aria-labelledby="submissionSuccessTitle"><h2 id="submissionSuccessTitle">تم التقديم بنجاح</h2><p>شكراً لك. تم حفظ الاستمارة.</p><p id="successApplicationCode"></p><button id="successPrintButton" type="button" class="btn primary">طباعة الاستمارة</button></section>';document.body.appendChild(overlay);overlay.querySelector('#successApplicationCode').textContent='رقم الاستمارة: '+code;overlay.querySelector('#successPrintButton').addEventListener('click',()=>{overlay.remove();document.getElementById('printBtn')?.click()});
+  }
+  function showCooldownUntil(until){
+    const overlayId='emisSubmissionCooldown';let overlay=document.getElementById(overlayId);
+    if(!overlay){const style=document.createElement('style');style.textContent='.submission-cooldown-overlay{position:fixed;inset:0;z-index:26000;background:#102522b8;display:grid;place-items:center;padding:18px}.submission-cooldown-card{width:min(100%,430px);background:#fff;border-radius:16px;padding:24px;text-align:center;box-shadow:0 18px 55px #0004}.submission-cooldown-card h2{margin:0 0 8px;color:#084e49}.submission-cooldown-card p{margin:8px 0 16px;color:#526260;font-size:15px}.submission-cooldown-card strong{color:#a36a0a;font-size:20px}';document.head.appendChild(style);overlay=document.createElement('div');overlay.id=overlayId;overlay.className='submission-cooldown-overlay';overlay.innerHTML='<section class="submission-cooldown-card" role="dialog" aria-modal="true" aria-labelledby="submissionCooldownTitle"><h2 id="submissionCooldownTitle">انتظار قبل تقديم استمارة جديدة</h2><p id="submissionCooldownText"></p><button id="submissionCooldownDone" type="button" class="btn primary" hidden>بدء استمارة جديدة</button></section>';document.body.appendChild(overlay);overlay.querySelector('#submissionCooldownDone').addEventListener('click',()=>location.reload())}
+    const message=overlay.querySelector('#submissionCooldownText'),done=overlay.querySelector('#submissionCooldownDone');overlay.hidden=false;if(cooldownTicker)clearInterval(cooldownTicker);
+    const tick=()=>{const remaining=Math.max(0,Math.ceil((until-Date.now())/1000));if(remaining<=0){try{localStorage.removeItem(submissionCooldownKey)}catch(e){}message.textContent='انتهى وقت الانتظار. تقدر الآن تقدم استمارة جديدة.';done.hidden=false;if(cooldownTicker)clearInterval(cooldownTicker);return}const mins=Math.floor(remaining/60),secs=remaining%60;message.innerHTML='باقي <strong>'+String(mins).padStart(2,'0')+':'+String(secs).padStart(2,'0')+'</strong> قبل تقديم استمارة جديدة.'};tick();cooldownTicker=setInterval(tick,1000)
+  }
+  function showStoredCooldown(){try{const until=Number(localStorage.getItem(submissionCooldownKey)||0);if(until>Date.now())showCooldownUntil(until)}catch(e){}}
+  document.getElementById('pdfClose')?.addEventListener('click',showStoredCooldown);
+  window.addEventListener('pageshow',showStoredCooldown);
   async function renderPdf(formOnly=false) {
     prepareA4Print();
     try {
@@ -134,15 +149,16 @@
   }
   async function postPdf(path,payload,pdf) {
     const data=new FormData();data.append('payload',JSON.stringify(payload));data.append('pdf',pdf,'application.pdf');
-    const r=await api(path,{method:'POST',body:data}),d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||'تعذر الحفظ');return d;
+    const r=await api(path,{method:'POST',body:data}),d=await r.json().catch(()=>({}));if(!r.ok){const error=new Error(d.error||'تعذر الحفظ');if(Number(d.waitSeconds)>0)error.waitSeconds=Number(d.waitSeconds);throw error}return d;
   }
   async function saveStudent() {
-    if(busy)return;busy=true;const button=document.getElementById('cloudSaveButton');if(button)button.disabled=true;
+    if(busy)return;const isNewSubmission=mode==='new';busy=true;const button=document.getElementById('cloudSaveButton');if(button)button.disabled=true;
     try {
       const keepAttachments=mode==='student-edit'&&savedAttachmentsAvailable&&!window.emisAttachmentsChanged;const pdf=await renderPdf(keepAttachments),data=await postPdf('student/save',{code:appCode,mode:mode==='student-edit'?'edit':'create',authPhone:mode==='student-edit'?editPhone:'',keepAttachments,visitorId:mode==='new'?submissionVisitorId():undefined,...serialize()},pdf);await window.emisClearLocalDraft?.();
       mode='student-edit';appCode=data.code;editPhone=serialize().values.phone||editPhone;savedAttachmentsAvailable=true;window.emisSavedAttachmentsAvailable=true;window.emisAttachmentsChanged=false;window.emisNewAttachmentIds={};document.getElementById('serialNumber').textContent=appCode;
-      status(`تم الحفظ. رمز الاستمارة ${appCode}؛ احتفظ به إذا احتجت التعديل لاحقاً.`);saveButton('حفظ التعديلات',saveStudent);
-    } catch(e) {status(`${e.message} اضغط إعادة المحاولة لحفظها.`,true);saveButton('إعادة المحاولة',saveStudent);}
+      status(`تم الحفظ. رمز الاستمارة ${appCode}؛ احتفظ به إذا احتجت التعديل لاحقاً.`);
+      if(isNewSubmission){try{localStorage.setItem(submissionCooldownKey,String(Date.now()+submissionCooldownMs))}catch(e){}if(button)button.hidden=true;showSubmissionSuccess(appCode)}else saveButton('حفظ التعديلات',saveStudent);
+    } catch(e) {status(`${e.message} اضغط إعادة المحاولة لحفظها.`,true);saveButton('إعادة المحاولة',saveStudent);if(e.waitSeconds>0){const until=Date.now()+e.waitSeconds*1000;try{localStorage.setItem(submissionCooldownKey,String(until))}catch(err){}showCooldownUntil(until)}}
     finally {busy=false;if(button)button.disabled=false;}
   }
   async function saveAdmin() {
@@ -202,6 +218,7 @@
   document.getElementById('attachmentsView').addEventListener('change',e=>{if(mode==='student-edit'&&savedAttachmentsAvailable&&e.target.matches('#studentDocType,#fatherStatus,#fatherDocType,#motherStatus,#motherDocType'))window.emisAttachmentsChanged=true;});
   cloudForm.addEventListener('reset',()=>{mode='new';appCode='';editPhone='';savedAttachmentsAvailable=false;window.emisSavedAttachmentsAvailable=false;window.emisAttachmentsChanged=false;window.emisNewAttachmentIds={};},true);
   addStudentEditBox();
+  showStoredCooldown();
   const adminEdit=new URLSearchParams(location.search).get('adminEdit');if(adminEdit)enterAdminEdit(adminEdit.toUpperCase());
   document.getElementById('attachmentsNext')?.addEventListener('click',()=>{
     if(mode==='admin-edit'||document.getElementById('resultView').style.display!=='block')return;
