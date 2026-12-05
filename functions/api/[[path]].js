@@ -183,17 +183,25 @@ async function storageUpload(env, existingPath, bytes, code) {
   }
   return objectPath;
 }
-async function storageUploadAsset(env, objectPath, bytes, contentType) {
+async function storageUploadAsset(env, objectPath, bytes) {
   const { key } = supabaseConfig(env);
   const response = await fetch(supabaseObjectUrl(env, objectPath), {
     method: 'POST',
-    headers: { apikey: key, 'content-type': contentType, 'cache-control': 'no-store', 'x-upsert': 'true' },
+    headers: { apikey: key, 'content-type': 'application/pdf', 'cache-control': 'no-store', 'x-upsert': 'true' },
     body: bytes
   });
   if (!response.ok) {
     const result = await response.json().catch(() => ({}));
     throw new Error(result.message || result.error || 'تعذر حفظ صورة الطالب الأصلية.');
   }
+}
+function detectPortraitMime(bytes) {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return 'image/png';
+  if (bytes.length >= 12 && String.fromCharCode(...bytes.subarray(0, 4)) === 'RIFF' && String.fromCharCode(...bytes.subarray(8, 12)) === 'WEBP') return 'image/webp';
+  if (bytes.length >= 6 && /^GIF8[79]a$/.test(String.fromCharCode(...bytes.subarray(0, 6)))) return 'image/gif';
+  if (bytes.length >= 12 && String.fromCharCode(...bytes.subarray(4, 8)) === 'ftyp') return 'image/heic';
+  return '';
 }
 async function storageDownloadAsset(env, objectPath) {
   const { key } = supabaseConfig(env);
@@ -338,7 +346,9 @@ export async function onRequest(context) {
       try {
         const asset = await storageDownloadAsset(env, `applications/${code}-portrait`);
         if (!asset) return json({ error: 'الصورة الأصلية غير محفوظة لهذه الاستمارة.' }, 404);
-        return new Response(asset.bytes, { headers: { 'content-type': asset.contentType, 'content-disposition': 'inline', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
+        const imageType = detectPortraitMime(asset.bytes);
+        if (!imageType) return json({ error: 'ملف صورة الطالب المحفوظ غير صالح.' }, 415);
+        return new Response(asset.bytes, { headers: { 'content-type': imageType, 'content-disposition': 'inline', 'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' } });
       } catch (error) { return json({ error: error.message || 'تعذر تحميل الصورة الأصلية.' }, 502); }
     }
     if (action === 'delete' && request.method === 'DELETE' && codePattern.test(code)) {
@@ -386,7 +396,7 @@ export async function onRequest(context) {
         if (conflict) return json({ error: conflict }, 409);
         const pdf = await makeAdminPdf(env, row.pdf_key, bytes);
         const fileId = await storageUpload(env, row.pdf_key, pdf, code);
-        if (portrait) await storageUploadAsset(env, `applications/${code}-portrait`, portrait.bytes, portrait.contentType);
+        if (portrait) await storageUploadAsset(env, `applications/${code}-portrait`, portrait.bytes);
         const updated = now();
         await env.DB.prepare('UPDATE applications SET values_json = ?, labels_json = ?, pdf_key = ?, updated_at = ?, edited_by = ?, edit_count = edit_count + 1 WHERE code = ?')
           .bind(JSON.stringify(payload.values || {}), JSON.stringify(payload.labels || {}), fileId, updated, 'admin', code).run();
@@ -431,7 +441,7 @@ export async function onRequest(context) {
         if (conflict) return json({ error: conflict }, 409);
         const savedBytes = payload.keepAttachments === true ? await makeAdminPdf(env, existing.pdf_key, bytes) : bytes;
         const fileId = await storageUpload(env, existing.pdf_key, savedBytes, code);
-        if (portrait) await storageUploadAsset(env, `applications/${code}-portrait`, portrait.bytes, portrait.contentType);
+        if (portrait) await storageUploadAsset(env, `applications/${code}-portrait`, portrait.bytes);
         await env.DB.prepare('UPDATE applications SET values_json = ?, labels_json = ?, pdf_key = ?, updated_at = ?, edited_by = ?, edit_count = edit_count + 1 WHERE code = ?')
           .bind(JSON.stringify(payload.values || {}), JSON.stringify(payload.labels || {}), fileId, stamp, 'student', code).run();
         return json({ ok: true, code, updatedAt: stamp, editedBy: 'student' });
@@ -444,7 +454,7 @@ export async function onRequest(context) {
       const waiting = await submissionWaitSeconds(env, visitorBucket);
       if (waiting) return json({ error: cooldownMessage(waiting), waitSeconds: waiting }, 429);
       const fileId = await storageUpload(env, null, bytes, code);
-      try { await storageUploadAsset(env, `applications/${code}-portrait`, portrait.bytes, portrait.contentType); }
+      try { await storageUploadAsset(env, `applications/${code}-portrait`, portrait.bytes); }
       catch (error) { await storageDelete(env, fileId).catch(() => {}); throw error; }
       const nowSeconds = Math.floor(Date.now() / 1000);
       const results = await env.DB.batch([
