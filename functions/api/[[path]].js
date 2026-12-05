@@ -579,7 +579,7 @@ export async function onRequest(context) {
     if (!requireSameOrigin(request)) return json({ error: 'طلب غير صالح.' }, 403);
     if (!await rateLimit(request, env, 'student-pdf', 20, 900)) return json({ error: 'محاولات كثيرة. حاول بعد قليل.' }, 429);
     const row = await getRecord(env, code);
-    if (!row || !phoneMatchesStudent(row, url.searchParams.get('phone'))) return json({ error: 'رمز الاستمارة أو رقم الهاتف غير صحيح.' }, 404);
+    if (!row) return json({ error: 'رمز الاستمارة غير صحيح.' }, 404);
     try {
       const bytes = await storageDownload(env, row.pdf_key);
       return new Response(bytes, { headers: { 'content-type': 'application/pdf', 'cache-control': 'private, no-store' } });
@@ -602,12 +602,51 @@ export async function onRequest(context) {
       const code = String(payload.code || '').toUpperCase();
       if (!codePattern.test(code)) return json({ error: 'رمز الاستمارة غير صالح.' }, 400);
       const existing = await getRecord(env, code);
-      if (!existing && await submissionsArePaused(env)) return json({ error: 'التقديم متوقف مؤقتًا من قبل إدارة المدرسة. حاول لاحقًا.' }, 423);
+      const archived = !existing && payload.mode === 'restore' ? await getArchivedRecord(env, code) : null;
+      if (archived && payload.mode !== 'restore') return json({ error: 'هذه الاستمارة محفوظة في دفعة سابقة. ابحث برقمها واختر تعديلها.' }, 409);
+      if (payload.mode === 'restore' && !archived) return json({ error: 'لم نعثر على استمارة مؤرشفة بهذا الرقم.' }, 404);
+      if (!existing && !archived && await submissionsArePaused(env)) return json({ error: 'التقديم متوقف مؤقتًا من قبل إدارة المدرسة. حاول لاحقًا.' }, 423);
       if (!existing && !portrait) return json({ error: 'صورة الطالب إلزامية. أعد إرفاق الصورة قبل الإرسال.' }, 400);
       const stamp = now();
       const normalized = normalizeStudentValues(payload.values);
       if (normalized.error) return json({ error: normalized.error }, 400);
       payload.values = normalized.values;
+      if (payload.mode === 'restore') {
+        if (existing || !archived) return json({ error: 'لم نعثر على استمارة مؤرشفة بهذا الرقم.' }, 404);
+        const originalValues = JSON.parse(archived.values_json || '{}');
+        const conflict = await findIdentifierConflict(env, payload.values, code, originalValues);
+        if (conflict) return json({ error: conflict }, 409);
+        const reservedBytes = bytes.length + portrait.bytes.length;
+        let capacity;
+        try { capacity = await reserveStorageCapacity(env, reservedBytes); }
+        catch (error) {
+          await setSubmissionsPaused(env, true);
+          return json({ error: error.message || 'تعذر فحص مساحة التخزين، أوقفنا التقديم مؤقتًا.' }, 503);
+        }
+        if (!capacity.allowed) return json({ error: 'مساحة التخزين قريبة من الامتلاء. أوقفنا حفظ الاستمارة حتى يفرغ الأدمن مساحة التخزين.', paused: true, ...capacity }, 423);
+        try {
+          const fileId = await storageUpload(env, null, bytes, code);
+          try { await storageUploadAsset(env, `applications/${code}-portrait`, portrait.bytes); }
+          catch (error) { await storageDelete(env, fileId).catch(() => {}); throw error; }
+          const results = await env.DB.batch([
+            env.DB.prepare(`INSERT INTO applications(code, values_json, labels_json, pdf_key, created_at, updated_at, edited_by, edit_count, restored_from_archive)
+              SELECT ?, ?, ?, ?, created_at, ?, 'student', edit_count + 1, 1
+              FROM archived_applications
+              WHERE code = ? AND NOT EXISTS (SELECT 1 FROM applications WHERE code = ?)`)
+              .bind(code, JSON.stringify(payload.values), JSON.stringify(payload.labels || {}), fileId, stamp, code, code),
+            env.DB.prepare('DELETE FROM archived_applications WHERE code = ? AND changes() > 0').bind(code)
+          ]);
+          if (Number(results?.[0]?.meta?.changes || 0) !== 1) {
+            const current = await getRecord(env, code);
+            if (!current) {
+              await storageDelete(env, [fileId, `applications/${code}-portrait`]).catch(() => {});
+              return json({ error: 'تعذر استعادة الاستمارة المؤرشفة. حاول مرة أخرى.' }, 409);
+            }
+            return json({ error: 'تم استعادة هذه الاستمارة بالفعل. حدّث الصفحة وابحث عنها من جديد.' }, 409);
+          }
+          return json({ ok: true, code, updatedAt: stamp, editedBy: 'student', restoredFromArchive: true });
+        } finally { await releaseStorageReservation(env, reservedBytes).catch(() => {}); }
+      }
       if (payload.mode === 'edit') {
         if (!existing) return json({ error: 'رمز الاستمارة غير صحيح.' }, 404);
         const conflict = await findIdentifierConflict(env, payload.values, code, JSON.parse(existing.values_json || '{}'));
